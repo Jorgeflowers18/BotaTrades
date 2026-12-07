@@ -5,7 +5,7 @@
 //| Detecta fractales configurables (N velas a la izquierda y M a la |
 //| derecha) en una temporalidad, guarda cada nivel en una lista     |
 //| para no perderlo aunque salga de la ventana de análisis, detecta |
-//| cuándo el precio lo barre y lo dibuja en la gráfica.             |
+//| cuándo el precio lo rompe y lo dibuja en la gráfica.             |
 //+------------------------------------------------------------------+
 #ifndef ACCEL_FRACTALES_MQH
 #define ACCEL_FRACTALES_MQH
@@ -17,14 +17,21 @@ enum ENUM_TIPO_NIVEL
    NIVEL_MINIMO = -1    // Fractal de mínimo (liquidez por debajo)
   };
 
+//--- Cómo se considera rota una línea
+enum ENUM_MODO_RUPTURA
+  {
+   RUPTURA_MECHA  = 0,  // Mecha: el precio supera la línea
+   RUPTURA_CIERRE = 1   // Cierre: una vela cierra más allá de la línea
+  };
+
 //--- Un nivel de liquidez
 struct SNivel
   {
    ENUM_TIPO_NIVEL   tipo;
    double            precio;          // High (máximo) o Low (mínimo) de la vela central
    datetime          tiempo;          // Apertura de la vela central del fractal
-   bool              barrido;         // true cuando el precio ya superó el nivel
-   datetime          tiempoBarrido;   // Momento del barrido (en histórico: apertura de la vela que lo barrió)
+   bool              roto;            // true cuando la línea ya fue rota
+   datetime          tiempoRuptura;   // Momento de la ruptura
   };
 
 //+------------------------------------------------------------------+
@@ -41,19 +48,28 @@ private:
    string            m_prefijo;          // Prefijo de los objetos gráficos
    color             m_colorMax;
    color             m_colorMin;
-   color             m_colorBarrido;
-   bool              m_mostrarBarridos;
+   color             m_colorRoto;
+   bool              m_mostrarRotos;
+
+   //--- Ruptura
+   ENUM_MODO_RUPTURA m_modo;
+   ENUM_TIMEFRAMES   m_tfConf;           // Temporalidad de la vela de cierre (modo cierre)
+   double            m_distMin;          // Distancia mínima más allá de la línea (en precio)
 
    SNivel            m_niveles[];
+   int               m_nuevasRupturas[]; // Índices rotos en la última llamada a Actualizar()
    datetime          m_ultimaVela;       // Apertura de la última vela de m_tf procesada
+   datetime          m_ultimaVelaConf;   // Apertura de la última vela de m_tfConf procesada
 
    bool              EsMaximo(const MqlRates &r[],const int i) const;
    bool              EsMinimo(const MqlRates &r[],const int i) const;
    bool              Existe(const ENUM_TIPO_NIVEL tipo,const datetime t) const;
    int               Agregar(const ENUM_TIPO_NIVEL tipo,const double precio,const datetime t);
-   void              BarridoHistorico(const int idx,const MqlRates &r[],const int centro);
+   bool              Supera(const int idx,const double alto,const double bajo) const;
+   void              Marcar(const int idx,const datetime t);
+   void              RupturaHistorica(const int idx);
    int               Escanear();
-   bool              RevisarBarridos();
+   bool              RevisarRupturas();
    void              Dibujar(const int idx);
    string            NombreObjeto(const int idx,const string sufijo) const;
 
@@ -64,12 +80,17 @@ public:
    void              Configurar(const string simbolo,const ENUM_TIMEFRAMES tf,
                                 const int velasIzq,const int velasDer,const int historial,
                                 const string prefijo,const color colorMax,const color colorMin,
-                                const color colorBarrido,const bool mostrarBarridos);
+                                const color colorRoto,const bool mostrarRotos);
+   void              ConfigurarRuptura(const ENUM_MODO_RUPTURA modo,const ENUM_TIMEFRAMES tfConf,
+                                       const double distMin);
    bool              Actualizar();
    void              Limpiar();
 
    int               Total() const { return ArraySize(m_niveles); }
    bool              Nivel(const int idx,SNivel &nivel) const;
+   int               NuevasRupturas(int &indices[]) const;
+   ENUM_MODO_RUPTURA Modo() const { return m_modo; }
+   ENUM_TIMEFRAMES   TFConfirmacion() const { return m_tfConf; }
   };
 
 //+------------------------------------------------------------------+
@@ -81,9 +102,13 @@ CFractales::CFractales() : m_simbolo(""),
                            m_prefijo("ACCEL_"),
                            m_colorMax(clrTomato),
                            m_colorMin(clrDodgerBlue),
-                           m_colorBarrido(clrGray),
-                           m_mostrarBarridos(true),
-                           m_ultimaVela(0)
+                           m_colorRoto(clrGray),
+                           m_mostrarRotos(true),
+                           m_modo(RUPTURA_CIERRE),
+                           m_tfConf(PERIOD_M5),
+                           m_distMin(0.0),
+                           m_ultimaVela(0),
+                           m_ultimaVelaConf(0)
   {
   }
 
@@ -91,20 +116,31 @@ CFractales::CFractales() : m_simbolo(""),
 void CFractales::Configurar(const string simbolo,const ENUM_TIMEFRAMES tf,
                             const int velasIzq,const int velasDer,const int historial,
                             const string prefijo,const color colorMax,const color colorMin,
-                            const color colorBarrido,const bool mostrarBarridos)
+                            const color colorRoto,const bool mostrarRotos)
   {
-   m_simbolo         = simbolo;
-   m_tf              = tf;
-   m_izq             = velasIzq;
-   m_der             = velasDer;
-   m_historial       = historial;
-   m_prefijo         = prefijo;
-   m_colorMax        = colorMax;
-   m_colorMin        = colorMin;
-   m_colorBarrido    = colorBarrido;
-   m_mostrarBarridos = mostrarBarridos;
-   m_ultimaVela      = 0;
+   m_simbolo      = simbolo;
+   m_tf           = tf;
+   m_izq          = velasIzq;
+   m_der          = velasDer;
+   m_historial    = historial;
+   m_prefijo      = prefijo;
+   m_colorMax     = colorMax;
+   m_colorMin     = colorMin;
+   m_colorRoto    = colorRoto;
+   m_mostrarRotos = mostrarRotos;
+   m_ultimaVela     = 0;
+   m_ultimaVelaConf = 0;
    ArrayFree(m_niveles);
+   ArrayFree(m_nuevasRupturas);
+  }
+
+//+------------------------------------------------------------------+
+void CFractales::ConfigurarRuptura(const ENUM_MODO_RUPTURA modo,const ENUM_TIMEFRAMES tfConf,
+                                   const double distMin)
+  {
+   m_modo    = modo;
+   m_tfConf  = tfConf;
+   m_distMin = MathMax(distMin,0.0);
   }
 
 //+------------------------------------------------------------------+
@@ -155,28 +191,60 @@ int CFractales::Agregar(const ENUM_TIPO_NIVEL tipo,const double precio,const dat
    m_niveles[idx].tipo          = tipo;
    m_niveles[idx].precio        = precio;
    m_niveles[idx].tiempo        = t;
-   m_niveles[idx].barrido       = false;
-   m_niveles[idx].tiempoBarrido = 0;
+   m_niveles[idx].roto          = false;
+   m_niveles[idx].tiempoRuptura = 0;
    return(idx);
   }
 
 //+------------------------------------------------------------------+
-//| Revisa las velas posteriores al fractal (incluida la vela 0)     |
-//| por si el nivel ya fue barrido antes de detectarlo.              |
+//| ¿El rango [bajo, alto] supera la línea más la distancia mínima?  |
+//| En modo cierre se pasa el cierre como alto y como bajo.          |
 //+------------------------------------------------------------------+
-void CFractales::BarridoHistorico(const int idx,const MqlRates &r[],const int centro)
+bool CFractales::Supera(const int idx,const double alto,const double bajo) const
   {
-   const double precio = m_niveles[idx].precio;
-   for(int k = centro - 1; k >= 0; k--)
+   if(m_niveles[idx].tipo == NIVEL_MAXIMO)
+      return(alto > m_niveles[idx].precio + m_distMin);
+   return(bajo < m_niveles[idx].precio - m_distMin);
+  }
+
+//+------------------------------------------------------------------+
+void CFractales::Marcar(const int idx,const datetime t)
+  {
+   m_niveles[idx].roto          = true;
+   m_niveles[idx].tiempoRuptura = t;
+   Dibujar(idx);
+  }
+
+//+------------------------------------------------------------------+
+//| Al detectar un nivel nuevo, revisa si ya fue roto en el pasado.  |
+//| Estas rupturas NO generan setup: solo se dibujan.                |
+//+------------------------------------------------------------------+
+void CFractales::RupturaHistorica(const int idx)
+  {
+   const ENUM_TIMEFRAMES tf    = (m_modo == RUPTURA_CIERRE) ? m_tfConf : m_tf;
+   const datetime        desde = m_niveles[idx].tiempo + PeriodSeconds(m_tf); // tras la vela central
+   const datetime        actual = iTime(m_simbolo,tf,0);
+
+   MqlRates r[];                          // orden cronológico (no serie)
+   const int n = CopyRates(m_simbolo,tf,desde,TimeCurrent(),r);
+   for(int k = 0; k < n; k++)
      {
-      const bool barre = (m_niveles[idx].tipo == NIVEL_MAXIMO) ? (r[k].high > precio)
-                                                                 : (r[k].low < precio);
-      if(barre)
+      if(m_modo == RUPTURA_CIERRE)
         {
-         m_niveles[idx].barrido       = true;
-         m_niveles[idx].tiempoBarrido = r[k].time;
-         return;
+         if(r[k].time >= actual)
+            break;                        // vela en formación: aún no cerró
+         if(Supera(idx,r[k].close,r[k].close))
+           {
+            Marcar(idx,r[k].time + PeriodSeconds(tf));
+            return;
+           }
         }
+      else
+         if(Supera(idx,r[k].high,r[k].low))
+           {
+            Marcar(idx,r[k].time);
+            return;
+           }
      }
   }
 
@@ -204,15 +272,15 @@ int CFractales::Escanear()
       if(EsMaximo(r,i) && !Existe(NIVEL_MAXIMO,r[i].time))
         {
          const int idx = Agregar(NIVEL_MAXIMO,r[i].high,r[i].time);
-         BarridoHistorico(idx,r,i);
          Dibujar(idx);
+         RupturaHistorica(idx);
          nuevos++;
         }
       if(EsMinimo(r,i) && !Existe(NIVEL_MINIMO,r[i].time))
         {
          const int idx = Agregar(NIVEL_MINIMO,r[i].low,r[i].time);
-         BarridoHistorico(idx,r,i);
          Dibujar(idx);
+         RupturaHistorica(idx);
          nuevos++;
         }
      }
@@ -220,32 +288,50 @@ int CFractales::Escanear()
   }
 
 //+------------------------------------------------------------------+
-//| En cada tick: ¿el precio superó algún nivel activo?              |
-//| Por ahora "barrido" = la mecha supera el nivel (provisional,     |
-//| falta definir la regla exacta de ruptura de la estrategia).      |
+//| Rupturas en tiempo real.                                         |
+//|  - Mecha:  en cada tick, el Bid supera la línea.                 |
+//|  - Cierre: al abrir una vela nueva de m_tfConf, la vela recién   |
+//|            cerrada cerró más allá de la línea.                   |
 //+------------------------------------------------------------------+
-bool CFractales::RevisarBarridos()
+bool CFractales::RevisarRupturas()
   {
-   const double alto = iHigh(m_simbolo,m_tf,0);
-   const double bajo = iLow(m_simbolo,m_tf,0);
-   if(alto <= 0.0 || bajo <= 0.0)
-      return(false);
+   double   alto, bajo;
+   datetime t;
+
+   if(m_modo == RUPTURA_MECHA)
+     {
+      const double bid = SymbolInfoDouble(m_simbolo,SYMBOL_BID);
+      if(bid <= 0.0)
+         return(false);
+      alto = bid;
+      bajo = bid;
+      t    = TimeCurrent();
+     }
+   else
+     {
+      const datetime t0 = iTime(m_simbolo,m_tfConf,0);
+      if(t0 == 0 || t0 == m_ultimaVelaConf)
+         return(false);
+      const double cierre = iClose(m_simbolo,m_tfConf,1);
+      if(cierre <= 0.0)
+         return(false);
+      m_ultimaVelaConf = t0;
+      alto = cierre;
+      bajo = cierre;
+      t    = t0;                          // momento del cierre
+     }
 
    bool cambios = false;
    const int total = ArraySize(m_niveles);
    for(int k = 0; k < total; k++)
      {
-      if(m_niveles[k].barrido)
+      if(m_niveles[k].roto || !Supera(k,alto,bajo))
          continue;
-      const bool barre = (m_niveles[k].tipo == NIVEL_MAXIMO) ? (alto > m_niveles[k].precio)
-                                                               : (bajo < m_niveles[k].precio);
-      if(barre)
-        {
-         m_niveles[k].barrido       = true;
-         m_niveles[k].tiempoBarrido = TimeCurrent();
-         Dibujar(k);
-         cambios = true;
-        }
+      Marcar(k,t);
+      const int n = ArraySize(m_nuevasRupturas);
+      ArrayResize(m_nuevasRupturas,n + 1);
+      m_nuevasRupturas[n] = k;
+      cambios = true;
      }
    return(cambios);
   }
@@ -256,6 +342,8 @@ bool CFractales::RevisarBarridos()
 //+------------------------------------------------------------------+
 bool CFractales::Actualizar()
   {
+   ArrayResize(m_nuevasRupturas,0);
+
    const datetime t0 = iTime(m_simbolo,m_tf,0);
    if(t0 == 0)
       return(false);                 // Datos de la temporalidad aún no cargados
@@ -270,9 +358,17 @@ bool CFractales::Actualizar()
       cambios = (nuevos > 0);
      }
 
-   if(RevisarBarridos())
+   if(RevisarRupturas())
       cambios = true;
    return(cambios);
+  }
+
+//+------------------------------------------------------------------+
+int CFractales::NuevasRupturas(int &indices[]) const
+  {
+   ArrayFree(indices);
+   ArrayCopy(indices,m_nuevasRupturas);
+   return(ArraySize(indices));
   }
 
 //+------------------------------------------------------------------+
@@ -284,8 +380,8 @@ string CFractales::NombreObjeto(const int idx,const string sufijo) const
 
 //+------------------------------------------------------------------+
 //| Línea horizontal desde el fractal:                               |
-//|  - activa:  sólida, se extiende hacia la derecha                 |
-//|  - barrida: punteada y gris, termina donde fue barrida           |
+//|  - activa: sólida, se extiende hacia la derecha                  |
+//|  - rota:   punteada y gris, termina donde fue rota               |
 //+------------------------------------------------------------------+
 void CFractales::Dibujar(const int idx)
   {
@@ -293,7 +389,7 @@ void CFractales::Dibujar(const int idx)
    const string linea  = NombreObjeto(idx,"L");
    const string flecha = NombreObjeto(idx,"F");
 
-   if(n.barrido && !m_mostrarBarridos)
+   if(n.roto && !m_mostrarRotos)
      {
       ObjectDelete(0,linea);
       ObjectDelete(0,flecha);
@@ -301,8 +397,8 @@ void CFractales::Dibujar(const int idx)
      }
 
    const bool     esMax = (n.tipo == NIVEL_MAXIMO);
-   const color    clr   = n.barrido ? m_colorBarrido : (esMax ? m_colorMax : m_colorMin);
-   const datetime fin   = n.barrido ? n.tiempoBarrido : n.tiempo + PeriodSeconds(m_tf);
+   const color    clr   = n.roto ? m_colorRoto : (esMax ? m_colorMax : m_colorMin);
+   const datetime fin   = n.roto ? n.tiempoRuptura : n.tiempo + PeriodSeconds(m_tf);
 
 //--- Línea del nivel
    if(ObjectFind(0,linea) < 0)
@@ -313,9 +409,9 @@ void CFractales::Dibujar(const int idx)
       ObjectMove(0,linea,1,fin,n.precio);
      }
    ObjectSetInteger(0,linea,OBJPROP_COLOR,clr);
-   ObjectSetInteger(0,linea,OBJPROP_STYLE,n.barrido ? STYLE_DOT : STYLE_SOLID);
-   ObjectSetInteger(0,linea,OBJPROP_WIDTH,n.barrido ? 1 : 2);
-   ObjectSetInteger(0,linea,OBJPROP_RAY_RIGHT,!n.barrido);
+   ObjectSetInteger(0,linea,OBJPROP_STYLE,n.roto ? STYLE_DOT : STYLE_SOLID);
+   ObjectSetInteger(0,linea,OBJPROP_WIDTH,n.roto ? 1 : 2);
+   ObjectSetInteger(0,linea,OBJPROP_RAY_RIGHT,!n.roto);
    ObjectSetInteger(0,linea,OBJPROP_BACK,true);
    ObjectSetInteger(0,linea,OBJPROP_SELECTABLE,false);
    ObjectSetInteger(0,linea,OBJPROP_HIDDEN,true);
@@ -324,8 +420,8 @@ void CFractales::Dibujar(const int idx)
                                 esMax ? "Máximo" : "Mínimo",
                                 DoubleToString(n.precio,(int)SymbolInfoInteger(m_simbolo,SYMBOL_DIGITS)),
                                 TimeToString(n.tiempo,TIME_DATE | TIME_MINUTES),
-                                n.barrido ? "barrido " + TimeToString(n.tiempoBarrido,TIME_DATE | TIME_MINUTES)
-                                          : "activo"));
+                                n.roto ? "roto " + TimeToString(n.tiempoRuptura,TIME_DATE | TIME_MINUTES)
+                                       : "activo"));
 
 //--- Flecha en la vela central (mismos códigos que el indicador Fractals de MT5)
    if(ObjectFind(0,flecha) < 0)
@@ -352,7 +448,9 @@ void CFractales::Limpiar()
   {
    ObjectsDeleteAll(0,m_prefijo);
    ArrayFree(m_niveles);
-   m_ultimaVela = 0;
+   ArrayFree(m_nuevasRupturas);
+   m_ultimaVela     = 0;
+   m_ultimaVelaConf = 0;
   }
 
 #endif // ACCEL_FRACTALES_MQH
