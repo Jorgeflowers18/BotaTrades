@@ -6,101 +6,188 @@
 //| Fase 2: ruptura de una línea => permiso de trading.              |
 //| Fase 3: rechazo en M5 (vela que vuelve por dentro de la línea).  |
 //| Aún NO abre operaciones.                                         |
+//|                                                                  |
+//| CÓMO ESTÁ ORGANIZADO                                             |
+//|  Este archivo es el EA: define los parámetros y responde a los   |
+//|  EVENTOS de MetaTrader (OnInit, OnTick...). La lógica está en:   |
+//|   - Include\Accel\Fractales.mqh -> niveles y rupturas (CFractales)|
+//|   - Include\Accel\Setup.mqh     -> máquina de estados (CSetupAccel)|
+//|                                                                  |
+//| QUÉ ES UN EVENTO                                                 |
+//|  Un EA no tiene un "main" que corre de principio a fin. MetaTrader|
+//|  llama a funciones con nombres fijos cuando pasa algo:           |
+//|   OnInit   -> al cargar el EA (o al cambiar parámetros/gráfica)  |
+//|   OnTick   -> cada vez que llega un precio nuevo                 |
+//|   OnTimer  -> cada X segundos, si se activó un temporizador      |
+//|   OnDeinit -> al quitar el EA                                    |
 //+------------------------------------------------------------------+
-#property copyright "BotaTrades"
-#property version   "0.30"
+
+//====================================================================
+// SECCIÓN 1: PROPIEDADES DEL PROGRAMA
+//====================================================================
+// #property da información sobre el programa. Se ve en la ventana de
+// propiedades del EA en MetaTrader.
+#property copyright   "BotaTrades"
+#property version     "0.30"
 #property description "Estrategia Accel - Fase 3: niveles, ruptura y rechazo en M5"
 
+//====================================================================
+// SECCIÓN 2: INCLUDES
+//====================================================================
+// <...> busca en la carpeta MQL5\Include. La barra invertida \ separa
+// carpetas, como en Windows.
 #include <Accel\Fractales.mqh>
 #include <Accel\Setup.mqh>
 
-//--- Parámetros
+//====================================================================
+// SECCIÓN 3: PARÁMETROS DE ENTRADA (inputs)
+//====================================================================
+// "input" crea un parámetro que el usuario puede cambiar en la ventana
+// del EA y que el Strategy Tester puede OPTIMIZAR. Dentro del código
+// es de solo lectura.
+// - El comentario // a la derecha es el texto que se muestra en lugar
+//   del nombre de la variable.
+// - "input group" agrupa los parámetros con un título.
+// - El prefijo "Inp" es una convención para reconocer los inputs.
+// - ENUM_TIMEFRAMES es un enum de MQL5 con las temporalidades
+//   (PERIOD_M1, PERIOD_M5, PERIOD_H1...). Se muestra como desplegable.
+
 input group "Niveles de liquidez (fractales)"
-input ENUM_TIMEFRAMES   InpTFNiveles       = PERIOD_H1;       // Temporalidad de los niveles
-input int               InpVelasIzquierda  = 5;               // Velas a la izquierda del fractal
-input int               InpVelasDerecha    = 5;               // Velas a la derecha (confirmación)
-input int               InpVelasHistorial  = 100;             // Velas hacia atrás a analizar
+input ENUM_TIMEFRAMES   InpTemporalidadNiveles   = PERIOD_H1;      // Temporalidad de los niveles
+input int               InpVelasIzquierda        = 5;              // Velas a la izquierda del fractal
+input int               InpVelasDerecha          = 5;              // Velas a la derecha (confirmación)
+input int               InpVelasHistorial        = 100;            // Velas hacia atrás a analizar
 
 input group "Ruptura"
-input ENUM_MODO_RUPTURA InpModoRuptura     = RUPTURA_CIERRE;  // Cómo se confirma la ruptura
-input ENUM_TIMEFRAMES   InpTFRuptura       = PERIOD_M5;       // Vela de cierre (solo modo cierre)
-input double            InpDistMinRuptura  = 0.0;             // Distancia mínima tras la línea (precio)
-input double            InpDistMaxRuptura  = 0.0;             // Distancia máxima tras la línea (precio, 0 = sin límite)
+input ENUM_MODO_RUPTURA InpModoRuptura           = RUPTURA_CIERRE; // Cómo se confirma la ruptura
+input ENUM_TIMEFRAMES   InpTemporalidadRuptura   = PERIOD_M5;      // Vela de cierre (solo modo cierre)
+input double            InpDistanciaMinRuptura   = 0.0;            // Distancia mínima tras la línea (precio)
+input double            InpDistanciaMaxRuptura   = 0.0;            // Distancia máxima tras la línea (precio, 0 = sin límite)
 
 input group "Rechazo"
-input ENUM_TIMEFRAMES   InpTFRechazo       = PERIOD_M5;       // Temporalidad de la vela de rechazo
-input int               InpVelasRechazo    = 5;               // Velas máximas para el rechazo (0 = sin límite)
+input ENUM_TIMEFRAMES   InpTemporalidadRechazo   = PERIOD_M5;      // Temporalidad de la vela de rechazo
+input int               InpVelasVentanaRechazo   = 5;              // Velas máximas para el rechazo (0 = sin límite)
 
 input group "Dibujo"
-input color             InpColorMaximo     = clrTomato;       // Color nivel de máximo
-input color             InpColorMinimo     = clrDodgerBlue;   // Color nivel de mínimo
-input color             InpColorRoto       = clrGray;         // Color nivel roto
-input bool              InpMostrarRotos    = true;            // Mostrar niveles ya rotos
-input color             InpColorSetup      = clrGold;         // Color del setup activo
-input color             InpColorSetupFin   = clrDarkGray;     // Color del setup cancelado
+input color             InpColorMaximo           = clrTomato;      // Color nivel de máximo
+input color             InpColorMinimo           = clrDodgerBlue;  // Color nivel de mínimo
+input color             InpColorRoto             = clrGray;        // Color nivel roto
+input bool              InpMostrarRotos          = true;           // Mostrar niveles ya rotos
+input color             InpColorSetupActivo      = clrGold;        // Color del setup activo
+input color             InpColorSetupCancelado   = clrDarkGray;    // Color del setup cancelado
 
-//--- Globales
-CFractales  g_niveles;
-CSetupAccel g_setup;
-const string PREFIJO_NIVELES = "ACCEL_NIV_";
-const string PREFIJO_SETUP   = "ACCEL_SET_";
+//====================================================================
+// SECCIÓN 4: VARIABLES GLOBALES
+//====================================================================
+// Se declaran fuera de cualquier función, así que viven mientras el EA
+// esté cargado y todas las funciones pueden usarlas.
+// Convención: prefijo "g_" para globales.
+// Al declarar un objeto de clase (CFractales g_niveles;) se crea el
+// objeto y se ejecuta su constructor automáticamente.
+CFractales   g_niveles;    // Detector de niveles y rupturas
+CSetupAccel  g_setup;      // Máquina de estados de la estrategia
+
+//--- Constantes: "const" impide cambiarlas después.
+//--- Los prefijos permiten borrar de una vez todos los objetos de cada módulo.
+const string PREFIJO_OBJETOS_NIVELES = "ACCEL_NIV_";
+const string PREFIJO_OBJETOS_SETUP   = "ACCEL_SET_";
+
+//====================================================================
+// SECCIÓN 5: FUNCIÓN AUXILIAR
+//====================================================================
 
 //+------------------------------------------------------------------+
-void ActualizarTodo()
+//| Hace todo el trabajo de un tick. Se llama desde OnTick y OnTimer |
+//| para no repetir el mismo código en los dos sitios.               |
+//+------------------------------------------------------------------+
+void ActualizarEstrategia()
   {
-   bool cambios = g_niveles.Actualizar();
+//--- 1) Niveles: fractales nuevos y rupturas
+   bool hayCambios = g_niveles.Actualizar();
+
+//--- 2) Máquina de estados: usa las rupturas detectadas en el paso 1
    if(g_setup.Procesar(g_niveles))
-      cambios = true;
-   Comment("Accel | ",g_setup.Estado());
-   if(cambios)
+      hayCambios = true;
+
+//--- Comment escribe texto en la esquina superior izquierda de la gráfica
+   Comment("Accel | ",g_setup.TextoEstado());
+
+//--- ChartRedraw fuerza el redibujado. Solo se llama si algo cambió,
+//--- porque redibujar en cada tick consume recursos sin necesidad.
+   if(hayCambios)
       ChartRedraw();
   }
 
+//====================================================================
+// SECCIÓN 6: EVENTOS DEL EA
+//====================================================================
+
+//+------------------------------------------------------------------+
+//| OnInit: al cargar el EA.                                         |
+//| Devuelve INIT_SUCCEEDED si todo está bien. Si devuelve           |
+//| INIT_PARAMETERS_INCORRECT, MetaTrader no arranca el EA (y el     |
+//| optimizador descarta esa combinación de parámetros).             |
 //+------------------------------------------------------------------+
 int OnInit()
   {
+//--- VALIDACIÓN DE PARÁMETROS ---------------------------------------
    if(InpVelasIzquierda < 1 || InpVelasDerecha < 1)
      {
       Print("Accel: las velas a la izquierda y a la derecha deben ser >= 1");
       return(INIT_PARAMETERS_INCORRECT);
      }
-   if(InpVelasHistorial < InpVelasIzquierda + InpVelasDerecha + 1)
+
+   const int velasMinimasFractal = InpVelasIzquierda + InpVelasDerecha + 1;
+   if(InpVelasHistorial < velasMinimasFractal)
      {
-      PrintFormat("Accel: el historial debe ser >= %d velas",InpVelasIzquierda + InpVelasDerecha + 1);
+      PrintFormat("Accel: el historial debe ser >= %d velas",velasMinimasFractal);
       return(INIT_PARAMETERS_INCORRECT);
      }
-   if(InpDistMinRuptura < 0.0 || InpDistMaxRuptura < 0.0 ||
-      (InpDistMaxRuptura > 0.0 && InpDistMaxRuptura <= InpDistMinRuptura))
+
+   const bool distanciasNegativas   = (InpDistanciaMinRuptura < 0.0 || InpDistanciaMaxRuptura < 0.0);
+   const bool maximaNoSuperaMinima  = (InpDistanciaMaxRuptura > 0.0 && InpDistanciaMaxRuptura <= InpDistanciaMinRuptura);
+   if(distanciasNegativas || maximaNoSuperaMinima)
      {
       Print("Accel: distancias de ruptura inválidas (la máxima debe ser mayor que la mínima)");
       return(INIT_PARAMETERS_INCORRECT);
      }
-   if(InpVelasRechazo < 0)
+
+   if(InpVelasVentanaRechazo < 0)
      {
       Print("Accel: las velas máximas para el rechazo deben ser >= 0");
       return(INIT_PARAMETERS_INCORRECT);
      }
 
-   g_niveles.Configurar(_Symbol,InpTFNiveles,InpVelasIzquierda,InpVelasDerecha,InpVelasHistorial,
-                        PREFIJO_NIVELES,InpColorMaximo,InpColorMinimo,InpColorRoto,InpMostrarRotos);
-   g_niveles.ConfigurarRuptura(InpModoRuptura,InpTFRuptura,InpDistMinRuptura);
-   g_setup.Configurar(_Symbol,PREFIJO_SETUP,InpDistMaxRuptura,InpTFRechazo,InpVelasRechazo,
-                     InpColorSetup,InpColorSetupFin);
+//--- CONFIGURACIÓN DE LOS MÓDULOS -----------------------------------
+//--- _Symbol es una variable predefinida: el símbolo de la gráfica donde
+//--- está el EA (ej. "US100").
+   g_niveles.Configurar(_Symbol,InpTemporalidadNiveles,InpVelasIzquierda,InpVelasDerecha,InpVelasHistorial,
+                        PREFIJO_OBJETOS_NIVELES,InpColorMaximo,InpColorMinimo,InpColorRoto,InpMostrarRotos);
+   g_niveles.ConfigurarRuptura(InpModoRuptura,InpTemporalidadRuptura,InpDistanciaMinRuptura);
+   g_setup.Configurar(_Symbol,PREFIJO_OBJETOS_SETUP,InpDistanciaMaxRuptura,InpTemporalidadRechazo,
+                      InpVelasVentanaRechazo,InpColorSetupActivo,InpColorSetupCancelado);
 
-//--- Temporizador para dibujar aunque no lleguen ticks (mercado cerrado).
-//--- En el probador no hace falta: los ticks llegan siempre.
+//--- TEMPORIZADOR ------------------------------------------------------
+//--- Con el mercado cerrado no llegan ticks y OnTick no se ejecuta.
+//--- EventSetTimer(1) llama a OnTimer cada segundo para poder dibujar igual.
+//--- MQLInfoInteger(MQL_TESTER) es true si corremos en el Strategy Tester,
+//--- donde no hace falta (los ticks llegan siempre).
    if(!MQLInfoInteger(MQL_TESTER))
       EventSetTimer(1);
 
-   ActualizarTodo();
+   ActualizarEstrategia();
    return(INIT_SUCCEEDED);
   }
 
 //+------------------------------------------------------------------+
-void OnDeinit(const int reason)
+//| OnDeinit: al quitar el EA.                                       |
+//| "motivo" indica por qué (se quitó, cambió la gráfica, etc.).     |
+//+------------------------------------------------------------------+
+void OnDeinit(const int motivo)
   {
-   EventKillTimer();
-   Comment("");
+   EventKillTimer();   // Detiene el temporizador
+   Comment("");        // Borra el texto de la esquina
+
 //--- En el probador se dejan los dibujos para revisarlos al terminar la prueba
    if(!MQLInfoInteger(MQL_TESTER))
      {
@@ -111,14 +198,18 @@ void OnDeinit(const int reason)
   }
 
 //+------------------------------------------------------------------+
+//| OnTick: cada vez que llega un precio nuevo del símbolo.          |
+//+------------------------------------------------------------------+
 void OnTick()
   {
-   ActualizarTodo();
+   ActualizarEstrategia();
   }
 
 //+------------------------------------------------------------------+
+//| OnTimer: cada segundo (solo fuera del probador).                 |
+//+------------------------------------------------------------------+
 void OnTimer()
   {
-   ActualizarTodo();
+   ActualizarEstrategia();
   }
 //+------------------------------------------------------------------+
