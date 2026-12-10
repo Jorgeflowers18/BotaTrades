@@ -4,11 +4,12 @@
 //+------------------------------------------------------------------+
 //| Fase 1: marcado de niveles de liquidez (fractales) en H1.        |
 //| Fase 2: ruptura de una línea => permiso de trading.              |
+//| Fase 3: rechazo en M5 (vela que vuelve por dentro de la línea).  |
 //| Aún NO abre operaciones.                                         |
 //+------------------------------------------------------------------+
 #property copyright "BotaTrades"
-#property version   "0.20"
-#property description "Estrategia Accel - Fase 2: niveles de liquidez y detección de ruptura"
+#property version   "0.30"
+#property description "Estrategia Accel - Fase 3: niveles, ruptura y rechazo en M5"
 
 #include <Accel\Fractales.mqh>
 #include <Accel\Setup.mqh>
@@ -25,6 +26,10 @@ input ENUM_MODO_RUPTURA InpModoRuptura     = RUPTURA_CIERRE;  // Cómo se confir
 input ENUM_TIMEFRAMES   InpTFRuptura       = PERIOD_M5;       // Vela de cierre (solo modo cierre)
 input double            InpDistMinRuptura  = 0.0;             // Distancia mínima tras la línea (precio)
 input double            InpDistMaxRuptura  = 0.0;             // Distancia máxima tras la línea (precio, 0 = sin límite)
+
+input group "Rechazo"
+input ENUM_TIMEFRAMES   InpTFRechazo       = PERIOD_M5;       // Temporalidad de la vela de rechazo
+input int               InpVelasRechazo    = 5;               // Velas máximas para el rechazo (0 = sin límite)
 
 input group "Dibujo"
 input color             InpColorMaximo     = clrTomato;       // Color nivel de máximo
@@ -70,11 +75,17 @@ int OnInit()
       Print("Accel: distancias de ruptura inválidas (la máxima debe ser mayor que la mínima)");
       return(INIT_PARAMETERS_INCORRECT);
      }
+   if(InpVelasRechazo < 0)
+     {
+      Print("Accel: las velas máximas para el rechazo deben ser >= 0");
+      return(INIT_PARAMETERS_INCORRECT);
+     }
 
    g_niveles.Configurar(_Symbol,InpTFNiveles,InpVelasIzquierda,InpVelasDerecha,InpVelasHistorial,
                         PREFIJO_NIVELES,InpColorMaximo,InpColorMinimo,InpColorRoto,InpMostrarRotos);
    g_niveles.ConfigurarRuptura(InpModoRuptura,InpTFRuptura,InpDistMinRuptura);
-   g_setup.Configurar(_Symbol,PREFIJO_SETUP,InpDistMaxRuptura,InpColorSetup,InpColorSetupFin);
+   g_setup.Configurar(_Symbol,PREFIJO_SETUP,InpDistMaxRuptura,InpTFRechazo,InpVelasRechazo,
+                     InpColorSetup,InpColorSetupFin);
 
 //--- Temporizador para dibujar aunque no lleguen ticks (mercado cerrado).
 //--- En el probador no hace falta: los ticks llegan siempre.

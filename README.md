@@ -2,7 +2,7 @@
 
 Expert Advisor para MetaTrader 5 que se desarrolla por fases.
 
-## Estado actual: Fase 2 — ruptura de líneas
+## Estado actual: Fase 3 — rechazo en M5
 
 El EA **no abre operaciones** todavía.
 
@@ -31,9 +31,19 @@ Cuando se rompe una línea **en tiempo real** se activa el **permiso de trading*
 
 El permiso se cancela cuando:
 
+- pasan las velas de la ventana **sin rechazo** (fase 3);
 - el precio se aleja más de la **distancia máxima** (si está configurada): es una ruptura real, no una barrida;
 - el precio **toca otra línea activa** (reinicio);
 - se **rompe otra línea**: el permiso pasa a la nueva.
+
+### Fase 3: rechazo en M5
+
+Tras la ruptura se abre una **ventana de 5 velas de M5**. La vela 1 es la que contiene la ruptura.
+
+- **Rechazo activo:** dentro de la ventana, una vela **en contra** vuelve por dentro de la línea. En una venta, el precio está por debajo de la línea y por debajo de la apertura de la vela (vela bajista). **No hace falta que cierre por dentro**: el rechazo se activa en ese momento.
+- **Rechazo confirmado:** esa vela cierra sin salir de la línea.
+- **Rechazo fallido:** esa vela (o una posterior) **cierra por fuera** de la línea. En una venta, por encima. Se vuelve a esperar otro rechazo mientras quede ventana.
+- **Ventana agotada:** si pasan las 5 velas sin un rechazo activo, se cancela el permiso.
 
 Las líneas que se rompieron en el pasado, antes de cargar el EA, se dibujan como rotas pero no generan permiso. El estado actual se muestra arriba a la izquierda de la gráfica, y los eventos se registran en la pestaña *Expertos*.
 
@@ -42,6 +52,7 @@ Las líneas que se rompieron en el pasado, antes de cargar el EA, se dibujan com
 | Línea sólida (roja = máximo, azul = mínimo) | Nivel activo, se extiende a la derecha |
 | Línea punteada gris | Nivel roto, termina donde fue roto |
 | Línea dorada gruesa + línea dorada discontinua | Setup activo: línea rota y permiso en curso |
+| Flecha dorada sobre la línea | Vela de rechazo (gris si falló) |
 | Lo mismo en gris + texto con el motivo | Setup cancelado |
 
 ## Estructura
@@ -72,13 +83,15 @@ MQL5/
 | Vela de cierre | M5 | Temporalidad de la vela que confirma (modo cierre) |
 | Distancia mínima | 0 | Cuánto debe pasar la línea para contar como ruptura |
 | Distancia máxima | 0 (sin límite) | Si el precio se aleja más, se cancela el permiso |
+| Temporalidad del rechazo | M5 | Vela que vuelve por dentro de la línea |
+| Velas máximas para el rechazo | 5 (0 = sin límite) | Ventana tras la ruptura |
 | Colores / mostrar rotos | — | Solo visual |
 
 ## Próximas fases
 
 1. ~~Niveles de liquidez en H1~~
 2. ~~Ruptura del nivel~~ (permiso de trading)
-3. Rechazo en M5
+3. ~~Rechazo en M5~~
 4. Línea de estructura (tridente) en M1
 5. Gap (FVG) en M1 y orden de entrada
 6. Gestión de riesgo
