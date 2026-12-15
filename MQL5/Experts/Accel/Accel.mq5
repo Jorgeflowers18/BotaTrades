@@ -5,13 +5,16 @@
 //| Fase 1: marcado de niveles de liquidez (fractales) en H1.        |
 //| Fase 2: ruptura de una línea => permiso de trading.              |
 //| Fase 3: rechazo en M5 (vela que vuelve por dentro de la línea).  |
+//| Fase 4: línea de estructura (tridente) en M1.                    |
 //| Aún NO abre operaciones.                                         |
 //|                                                                  |
 //| CÓMO ESTÁ ORGANIZADO                                             |
 //|  Este archivo es el EA: define los parámetros y responde a los   |
 //|  EVENTOS de MetaTrader (OnInit, OnTick...). La lógica está en:   |
 //|   - Include\Accel\Fractales.mqh -> niveles y rupturas (CFractales)|
+//|   - Include\Accel\EstructuraM1.mqh -> tridente en M1 (CEstructuraM1)|
 //|   - Include\Accel\Setup.mqh     -> máquina de estados (CSetupAccel)|
+//|   - Include\Accel\Tipos.mqh     -> enum y struct comunes          |
 //|                                                                  |
 //| QUÉ ES UN EVENTO                                                 |
 //|  Un EA no tiene un "main" que corre de principio a fin. MetaTrader|
@@ -28,8 +31,8 @@
 // #property da información sobre el programa. Se ve en la ventana de
 // propiedades del EA en MetaTrader.
 #property copyright   "BotaTrades"
-#property version     "0.30"
-#property description "Estrategia Accel - Fase 3: niveles, ruptura y rechazo en M5"
+#property version     "0.40"
+#property description "Estrategia Accel - Fase 4: niveles, ruptura, rechazo en M5 y estructura en M1"
 
 //====================================================================
 // SECCIÓN 2: INCLUDES
@@ -68,6 +71,12 @@ input group "Rechazo"
 input ENUM_TIMEFRAMES   InpTemporalidadRechazo   = PERIOD_M5;      // Temporalidad de la vela de rechazo
 input int               InpVelasVentanaRechazo   = 5;              // Velas máximas para el rechazo (0 = sin límite)
 
+input group "Estructura (tridente)"
+input ENUM_TIMEFRAMES   InpTemporalidadEstructura   = PERIOD_M1;   // Temporalidad del tridente
+input int               InpVelasIzquierdaEstructura = 3;           // Velas a la izquierda del tridente
+input int               InpVelasDerechaEstructura   = 1;           // Velas a la derecha (confirmación)
+input int               InpVelasBusquedaEstructura  = 30;          // Velas hacia atrás donde buscar el tridente
+
 input group "Dibujo"
 input color             InpColorMaximo           = clrTomato;      // Color nivel de máximo
 input color             InpColorMinimo           = clrDodgerBlue;  // Color nivel de mínimo
@@ -75,6 +84,7 @@ input color             InpColorRoto             = clrGray;        // Color nive
 input bool              InpMostrarRotos          = true;           // Mostrar niveles ya rotos
 input color             InpColorSetupActivo      = clrGold;        // Color del setup activo
 input color             InpColorSetupCancelado   = clrDarkGray;    // Color del setup cancelado
+input color             InpColorEstructura       = clrMediumOrchid;// Color de la línea de estructura
 
 //====================================================================
 // SECCIÓN 4: VARIABLES GLOBALES
@@ -158,6 +168,19 @@ int OnInit()
       return(INIT_PARAMETERS_INCORRECT);
      }
 
+   if(InpVelasIzquierdaEstructura < 1 || InpVelasDerechaEstructura < 1)
+     {
+      Print("Accel: las velas del tridente (izquierda y derecha) deben ser >= 1");
+      return(INIT_PARAMETERS_INCORRECT);
+     }
+
+   const int velasMinimasTridente = InpVelasIzquierdaEstructura + InpVelasDerechaEstructura + 1;
+   if(InpVelasBusquedaEstructura < velasMinimasTridente)
+     {
+      PrintFormat("Accel: la búsqueda del tridente debe ser >= %d velas",velasMinimasTridente);
+      return(INIT_PARAMETERS_INCORRECT);
+     }
+
 //--- CONFIGURACIÓN DE LOS MÓDULOS -----------------------------------
 //--- _Symbol es una variable predefinida: el símbolo de la gráfica donde
 //--- está el EA (ej. "US100").
@@ -166,6 +189,10 @@ int OnInit()
    g_niveles.ConfigurarRuptura(InpModoRuptura,InpTemporalidadRuptura,InpDistanciaMinRuptura);
    g_setup.Configurar(_Symbol,PREFIJO_OBJETOS_SETUP,InpDistanciaMaxRuptura,InpTemporalidadRechazo,
                       InpVelasVentanaRechazo,InpColorSetupActivo,InpColorSetupCancelado);
+//--- Se llama DESPUÉS de g_setup.Configurar, porque usa el símbolo y el
+//--- color de cancelado que Configurar acaba de guardar.
+   g_setup.ConfigurarEstructura(InpTemporalidadEstructura,InpVelasIzquierdaEstructura,
+                                InpVelasDerechaEstructura,InpVelasBusquedaEstructura,InpColorEstructura);
 
 //--- TEMPORIZADOR ------------------------------------------------------
 //--- Con el mercado cerrado no llegan ticks y OnTick no se ejecuta.

@@ -2,7 +2,7 @@
 
 Expert Advisor para MetaTrader 5 que se desarrolla por fases.
 
-## Estado actual: Fase 3 — rechazo en M5
+## Estado actual: Fase 4 — estructura en M1
 
 El EA **no abre operaciones** todavía.
 
@@ -45,6 +45,18 @@ Tras la ruptura se abre una **ventana de 5 velas de M5**. La vela 1 es la que co
 - **Rechazo fallido:** esa vela (o una posterior) **cierra por fuera** de la línea. En una venta, por encima. Se vuelve a esperar otro rechazo mientras quede ventana.
 - **Ventana agotada:** si pasan las 5 velas sin un rechazo activo, se cancela el permiso.
 
+### Fase 4: estructura en M1
+
+Al activarse el rechazo en M5 se marca en M1 la **línea del tridente**: un piso en venta, un techo en compra. El precio debe quedar entre esa línea y la línea de H1 rota.
+
+Se elige el tridente **más reciente** que cumpla todo esto:
+
+1. Es un fractal de mínimo (venta) o de máximo (compra) con 3 velas a la izquierda y 1 a la derecha, valores configurables.
+2. Está entre el precio actual y la línea de H1. En venta: por debajo del precio actual y de la línea de H1.
+3. Ninguna vela de M1 posterior cerró más allá de él.
+
+Si no hay ninguno al activarse el rechazo, se vuelve a buscar en cada vela nueva de M1. Si el rechazo falla o se cancela el permiso, la línea se descarta (queda en gris).
+
 Las líneas que se rompieron en el pasado, antes de cargar el EA, se dibujan como rotas pero no generan permiso. El estado actual se muestra arriba a la izquierda de la gráfica, y los eventos se registran en la pestaña *Expertos*.
 
 | Dibujo | Significado |
@@ -53,6 +65,7 @@ Las líneas que se rompieron en el pasado, antes de cargar el EA, se dibujan com
 | Línea punteada gris | Nivel roto, termina donde fue roto |
 | Línea dorada gruesa + línea dorada discontinua | Setup activo: línea rota y permiso en curso |
 | Flecha dorada sobre la línea | Vela de rechazo (gris si falló) |
+| Línea morada "Estructura M1" | Piso o techo del tridente en M1 (gris si se descartó) |
 | Lo mismo en gris + texto con el motivo | Setup cancelado |
 
 ## Estructura
@@ -60,7 +73,9 @@ Las líneas que se rompieron en el pasado, antes de cargar el EA, se dibujan com
 ```
 MQL5/
 ├── Experts/Accel/Accel.mq5        # EA (parámetros y eventos)
-├── Include/Accel/Fractales.mqh    # Detección, almacenamiento, ruptura y dibujo de niveles
+├── Include/Accel/Tipos.mqh        # enum y struct comunes a todos los módulos
+├── Include/Accel/Fractales.mqh    # Reglas del fractal; detección, ruptura y dibujo de niveles
+├── Include/Accel/EstructuraM1.mqh # Línea de estructura (tridente) en M1
 └── Include/Accel/Setup.mqh        # Máquina de estados de la estrategia (permiso de trading)
 ```
 
@@ -85,6 +100,9 @@ MQL5/
 | Distancia máxima | 0 (sin límite) | Si el precio se aleja más, se cancela el permiso |
 | Temporalidad del rechazo | M5 | Vela que vuelve por dentro de la línea |
 | Velas máximas para el rechazo | 5 (0 = sin límite) | Ventana tras la ruptura |
+| Temporalidad del tridente | M1 | Donde se marca la línea de estructura |
+| Velas a la izquierda / derecha del tridente | 3 / 1 | Relevancia y confirmación del tridente |
+| Velas de búsqueda del tridente | 30 | Cuántas velas hacia atrás se buscan |
 | Colores / mostrar rotos | — | Solo visual |
 
 ## Próximas fases
@@ -92,6 +110,6 @@ MQL5/
 1. ~~Niveles de liquidez en H1~~
 2. ~~Ruptura del nivel~~ (permiso de trading)
 3. ~~Rechazo en M5~~
-4. Línea de estructura (tridente) en M1
+4. ~~Línea de estructura (tridente) en M1~~
 5. Gap (FVG) en M1 y orden de entrada
 6. Gestión de riesgo

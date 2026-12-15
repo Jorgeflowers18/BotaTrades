@@ -28,41 +28,11 @@
 #define ACCEL_FRACTALES_MQH
 
 //====================================================================
-// SECCIÓN 2: TIPOS DE DATOS PROPIOS (enum y struct)
+// SECCIÓN 2: TIPOS COMUNES
 //====================================================================
-
-//--- enum: una lista cerrada de valores con nombre.
-//--- Es mejor que usar números sueltos (1, -1) porque el código se lee
-//--- solo: "NIVEL_MAXIMO" dice más que "1".
-//--- El comentario a la derecha de cada valor es el texto que MT5 muestra
-//--- en la ventana de parámetros cuando un enum se usa como input.
-enum ENUM_TIPO_NIVEL
-  {
-   NIVEL_MAXIMO =  1,   // Fractal de máximo (liquidez por encima)
-   NIVEL_MINIMO = -1    // Fractal de mínimo (liquidez por debajo)
-  };
-
-//--- Cómo se considera rota una línea
-enum ENUM_MODO_RUPTURA
-  {
-   RUPTURA_MECHA  = 0,  // Mecha: el precio supera la línea
-   RUPTURA_CIERRE = 1   // Cierre: una vela cierra más allá de la línea
-  };
-
-//--- struct: agrupa varios datos relacionados en un solo "paquete".
-//--- Cada nivel de liquidez tiene un tipo, un precio, una hora, etc.
-//--- En vez de manejar 5 arrays sueltos, manejamos un array de SNivel.
-//--- (La "S" inicial es una convención para indicar que es un struct.)
-struct SNivel
-  {
-   ENUM_TIPO_NIVEL   tipo;             // Máximo o mínimo
-   double            precio;           // High (máximo) o Low (mínimo) de la vela central
-   datetime          tiempoFractal;    // Hora de apertura de la vela central del fractal
-   bool              roto;             // true cuando la línea ya fue rota
-   datetime          tiempoRuptura;    // Momento de la ruptura (0 si no está rota)
-  };
-// Nota: datetime es un entero con los segundos desde el 01/01/1970.
-// Por eso se puede sumar: tiempo + 3600 = una hora después.
+// ENUM_TIPO_NIVEL, ENUM_MODO_RUPTURA, ENUM_DIRECCION y SNivel están en
+// Tipos.mqh porque también los usan otros módulos.
+#include "Tipos.mqh"
 
 //====================================================================
 // SECCIÓN 3: DECLARACIÓN DE LA CLASE
@@ -107,11 +77,6 @@ private:
 
    //--- Métodos internos
    //--- "const" al final = el método NO modifica ninguna variable miembro.
-   //--- "const MqlRates &velas[]" = recibe el array por referencia (&),
-   //---   sin copiarlo, y "const" garantiza que no se modifica.
-   //---   En MQL5 los arrays SIEMPRE se pasan por referencia.
-   bool              EsFractalMaximo(const MqlRates &velas[],const int desplazamientoCentral) const;
-   bool              EsFractalMinimo(const MqlRates &velas[],const int desplazamientoCentral) const;
    bool              ExisteNivel(const ENUM_TIPO_NIVEL tipo,const datetime tiempoFractal) const;
    int               AgregarNivel(const ENUM_TIPO_NIVEL tipo,const double precio,const datetime tiempoFractal);
    bool              SuperaNivel(const int indiceNivel,const double precioAlto,const double precioBajo) const;
@@ -213,9 +178,18 @@ void CFractales::ConfigurarRuptura(const ENUM_MODO_RUPTURA modoRuptura,
   }
 
 //====================================================================
-// SECCIÓN 5: REGLAS DEL FRACTAL
+// SECCIÓN 5: REGLAS DEL FRACTAL (funciones libres)
 //====================================================================
-// El array "velas" viene en MODO SERIE (ver sección 7):
+// Estas dos funciones NO pertenecen a ninguna clase (no llevan "::").
+// Son "funciones libres": cualquier módulo que incluya este archivo
+// puede usarlas. Así la misma regla sirve para los fractales de H1
+// (CFractales) y para el tridente de M1 (CEstructuraM1), sin copiar código.
+//
+// "const MqlRates &velas[]" = recibe el array por referencia (&), sin
+// copiarlo, y "const" garantiza que no se modifica. En MQL5 los arrays
+// SIEMPRE se pasan por referencia.
+//
+// El array "velas" debe venir en MODO SERIE (ver sección 7):
 //   velas[0] = vela actual (en formación)
 //   velas[1] = la última vela cerrada
 //   velas[2] = la anterior, etc.
@@ -230,18 +204,19 @@ void CFractales::ConfigurarRuptura(const ENUM_MODO_RUPTURA modoRuptura,
 //+------------------------------------------------------------------+
 //| ¿La vela central tiene el High más alto de sus vecinas?          |
 //+------------------------------------------------------------------+
-bool CFractales::EsFractalMaximo(const MqlRates &velas[],const int desplazamientoCentral) const
+bool EsFractalMaximo(const MqlRates &velas[],const int desplazamientoCentral,
+                     const int velasIzquierda,const int velasDerecha)
   {
    const double maximoCentral = velas[desplazamientoCentral].high;
 
 //--- CONTROL: velas a la izquierda. Si alguna llega al máximo central, no es fractal.
 //--- Bucle for: (inicio; condición para seguir; incremento)
-   for(int distancia = 1; distancia <= m_velasIzquierda; distancia++)
+   for(int distancia = 1; distancia <= velasIzquierda; distancia++)
       if(velas[desplazamientoCentral + distancia].high >= maximoCentral)
          return(false);   // "return" sale de la función en ese momento
 
 //--- CONTROL: velas a la derecha. Si alguna lo supera, no es fractal.
-   for(int distancia = 1; distancia <= m_velasDerecha; distancia++)
+   for(int distancia = 1; distancia <= velasDerecha; distancia++)
       if(velas[desplazamientoCentral - distancia].high > maximoCentral)
          return(false);
 
@@ -255,15 +230,16 @@ bool CFractales::EsFractalMaximo(const MqlRates &velas[],const int desplazamient
 //| ¿La vela central tiene el Low más bajo de sus vecinas?           |
 //| Misma lógica que EsFractalMaximo pero con los mínimos.           |
 //+------------------------------------------------------------------+
-bool CFractales::EsFractalMinimo(const MqlRates &velas[],const int desplazamientoCentral) const
+bool EsFractalMinimo(const MqlRates &velas[],const int desplazamientoCentral,
+                     const int velasIzquierda,const int velasDerecha)
   {
    const double minimoCentral = velas[desplazamientoCentral].low;
 
-   for(int distancia = 1; distancia <= m_velasIzquierda; distancia++)
+   for(int distancia = 1; distancia <= velasIzquierda; distancia++)
       if(velas[desplazamientoCentral + distancia].low <= minimoCentral)
          return(false);
 
-   for(int distancia = 1; distancia <= m_velasDerecha; distancia++)
+   for(int distancia = 1; distancia <= velasDerecha; distancia++)
       if(velas[desplazamientoCentral - distancia].low < minimoCentral)
          return(false);
 
@@ -359,7 +335,7 @@ int CFractales::EscanearFractales()
       //--- && es el "Y" lógico. Si la primera parte es falsa, la segunda
       //--- ni se evalúa (evaluación en cortocircuito).
       //--- ! es la negación: !ExisteNivel(...) = "no existe".
-      if(EsFractalMaximo(velas,desplazamiento) && !ExisteNivel(NIVEL_MAXIMO,velas[desplazamiento].time))
+      if(EsFractalMaximo(velas,desplazamiento,m_velasIzquierda,m_velasDerecha) && !ExisteNivel(NIVEL_MAXIMO,velas[desplazamiento].time))
         {
          const int indiceNuevo = AgregarNivel(NIVEL_MAXIMO,velas[desplazamiento].high,velas[desplazamiento].time);
          DibujarNivel(indiceNuevo);
@@ -368,7 +344,7 @@ int CFractales::EscanearFractales()
         }
       //--- Una misma vela puede ser fractal de máximo Y de mínimo a la vez
       //--- (vela muy grande), por eso no se usa "else".
-      if(EsFractalMinimo(velas,desplazamiento) && !ExisteNivel(NIVEL_MINIMO,velas[desplazamiento].time))
+      if(EsFractalMinimo(velas,desplazamiento,m_velasIzquierda,m_velasDerecha) && !ExisteNivel(NIVEL_MINIMO,velas[desplazamiento].time))
         {
          const int indiceNuevo = AgregarNivel(NIVEL_MINIMO,velas[desplazamiento].low,velas[desplazamiento].time);
          DibujarNivel(indiceNuevo);

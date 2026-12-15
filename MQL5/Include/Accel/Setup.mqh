@@ -13,6 +13,7 @@
 //|   ESPERANDO_RUPTURA --(se rompe una línea)--> ESPERANDO_RECHAZO  |
 //|   ESPERANDO_RECHAZO --(vela de M5 vuelve)---> RECHAZO            |
 //|   RECHAZO --(esa vela cierra por fuera)-----> ESPERANDO_RECHAZO  |
+//|   (dentro de RECHAZO se marca la línea de estructura en M1)      |
 //|   cualquiera --(cancelación)----------------> ESPERANDO_RUPTURA  |
 //|                                                                  |
 //| Fase 2: ruptura de una línea de liquidez => permiso de trading.  |
@@ -24,6 +25,9 @@
 //|    línea => rechazo activo (no hace falta que cierre dentro).    |
 //|  - Si esa vela CIERRA por fuera de la línea => rechazo fallido   |
 //|    y se vuelve a esperar otro dentro de la ventana.              |
+//| Fase 4: estructura en M1 (ver EstructuraM1.mqh).                 |
+//|  - Al activarse el rechazo se marca la línea del tridente en M1. |
+//|  - Si el rechazo falla o se cancela el permiso, se descarta.     |
 //| El permiso se cancela si:                                        |
 //|  - pasan N velas de M5 sin rechazo,                              |
 //|  - el precio se aleja demasiado de la línea (ruptura real),      |
@@ -39,8 +43,9 @@
 
 //--- #include "archivo" con comillas busca primero en la MISMA carpeta
 //--- que este archivo. Con <archivo> busca en la carpeta MQL5\Include.
-//--- Necesitamos Fractales.mqh porque usamos CFractales y SNivel.
-#include "Fractales.mqh"
+//--- EstructuraM1.mqh incluye a su vez Fractales.mqh y Tipos.mqh, así que
+//--- con esta línea tenemos CFractales, CEstructuraM1, SNivel y los enum.
+#include "EstructuraM1.mqh"
 
 //====================================================================
 // SECCIÓN 2: TIPOS DE DATOS PROPIOS
@@ -54,13 +59,7 @@ enum ENUM_ESTADO_SETUP
    SETUP_RECHAZO           = 2    // Vela de rechazo activa (en curso o confirmada)
   };
 
-//--- Dirección de la operación que se buscará
-enum ENUM_DIRECCION
-  {
-   DIR_NINGUNA =  0,
-   DIR_COMPRA  =  1,
-   DIR_VENTA   = -1
-  };
+//--- ENUM_DIRECCION (compra / venta) está en Tipos.mqh
 
 //====================================================================
 // SECCIÓN 3: DECLARACIÓN DE LA CLASE
@@ -93,6 +92,11 @@ private:
    bool              m_rechazoConfirmado;          // La vela de rechazo cerró sin salir de la línea
    int               m_intentosRechazo;            // Intentos de rechazo en este setup
 
+   //--- Estructura M1
+   //--- Un objeto de clase puede ser miembro de otra clase. Aquí el Setup
+   //--- "tiene" una línea de estructura y la controla (composición).
+   CEstructuraM1     m_estructura;
+
    //--- Métodos internos
    //--- "CFractales &niveles": recibe el objeto por referencia (&), es
    //--- decir, el MISMO objeto del EA, no una copia. En MQL5 los objetos
@@ -102,6 +106,7 @@ private:
    bool              RevisarVelaCerrada();
    bool              DetectarRechazo(const double precioBid);
    void              MarcarRechazoFallido(const datetime aperturaVelaCerrada);
+   bool              IntentarMarcarEstructura();
    void              DibujarFlechaRechazo(const color colorFlecha);
    void              ActualizarTexto(const string textoExtra,const color colorTexto);
    string            NombreObjeto(const string sufijo) const;
@@ -119,6 +124,9 @@ public:
    void              Configurar(const string simbolo,const string prefijoObjetos,const double distanciaMaxima,
                                 const ENUM_TIMEFRAMES temporalidadRechazo,const int velasVentanaRechazo,
                                 const color colorActivo,const color colorCancelado);
+   void              ConfigurarEstructura(const ENUM_TIMEFRAMES temporalidad,const int velasIzquierda,
+                                          const int velasDerecha,const int velasBusqueda,
+                                          const color colorLinea);
    bool              Procesar(CFractales &niveles);
    void              Limpiar();
    string            TextoEstado() const;
@@ -133,6 +141,8 @@ public:
    datetime          TiempoRuptura() const       { return m_tiempoRuptura; }
    datetime          AperturaVelaRechazo() const { return m_aperturaVelaRechazo; }
    double            PrecioExtremo() const       { return m_precioExtremo; }
+   bool              EstructuraMarcada() const   { return m_estructura.Marcada(); }
+   double            PrecioEstructura() const    { return m_estructura.PrecioLinea(); }
   };
 
 //====================================================================
@@ -177,6 +187,18 @@ void CSetupAccel::Configurar(const string simbolo,const string prefijoObjetos,co
    m_estado              = SETUP_ESPERANDO_RUPTURA;
    m_direccion           = DIR_NINGUNA;
    m_indiceNivelRoto     = -1;
+  }
+
+//+------------------------------------------------------------------+
+//| Reenvía la configuración al objeto de estructura M1.             |
+//| El color de "descartada" es el mismo que el de cancelado.        |
+//+------------------------------------------------------------------+
+void CSetupAccel::ConfigurarEstructura(const ENUM_TIMEFRAMES temporalidad,const int velasIzquierda,
+                                       const int velasDerecha,const int velasBusqueda,
+                                       const color colorLinea)
+  {
+   m_estructura.Configurar(m_simbolo,temporalidad,velasIzquierda,velasDerecha,velasBusqueda,
+                           colorLinea,m_colorCancelado);
   }
 
 //====================================================================
@@ -276,6 +298,12 @@ bool CSetupAccel::Procesar(CFractales &niveles)
 
 //--- PASO 6: ¿la vela en curso es una vela de rechazo? ---------------
    if(m_estado == SETUP_ESPERANDO_RECHAZO && DetectarRechazo(precioBid))
+      hayCambios = true;
+
+//--- PASO 7: con el rechazo activo, marcar la estructura en M1 --------
+//--- Si al activarse el rechazo no había tridente válido, se reintenta
+//--- aquí en cada vela nueva de M1.
+   if(m_estado == SETUP_RECHAZO && !m_estructura.Marcada() && IntentarMarcarEstructura())
       hayCambios = true;
 
    return(hayCambios);
@@ -398,6 +426,31 @@ bool CSetupAccel::DetectarRechazo(const double precioBid)
                DoubleToString(precioBid,(int)SymbolInfoInteger(m_simbolo,SYMBOL_DIGITS)),
                m_direccion == DIR_VENTA ? "por debajo de" : "por encima de");
    DibujarFlechaRechazo(m_colorActivo);
+
+//--- Nueva línea de estructura para este intento de rechazo
+   m_estructura.Reiniciar();
+   IntentarMarcarEstructura();
+
+   ActualizarTexto("",m_colorActivo);
+   return(true);
+  }
+
+//+------------------------------------------------------------------+
+//| Pide a CEstructuraM1 que marque la línea entre el precio y la    |
+//| línea de H1 rota. Devuelve true si la marcó.                     |
+//+------------------------------------------------------------------+
+bool CSetupAccel::IntentarMarcarEstructura()
+  {
+//--- Nombre base: prefijo del setup + número de intento, para que cada
+//--- intento de rechazo tenga su propia línea y se borre con el setup.
+   const string nombreBase = NombreObjeto("EST" + IntegerToString(m_intentosRechazo));
+   if(!m_estructura.IntentarMarcar(m_direccion,m_nivelRoto.precio,nombreBase))
+      return(false);
+
+   PrintFormat("Accel: estructura %s marcada en %s (tridente de %s)",
+               NombreTemporalidad(m_estructura.Temporalidad()),
+               DoubleToString(m_estructura.PrecioLinea(),(int)SymbolInfoInteger(m_simbolo,SYMBOL_DIGITS)),
+               TimeToString(m_estructura.TiempoTridente(),TIME_DATE | TIME_MINUTES));
    ActualizarTexto("",m_colorActivo);
    return(true);
   }
@@ -412,6 +465,7 @@ void CSetupAccel::MarcarRechazoFallido(const datetime aperturaVelaCerrada)
                TimeToString(aperturaVelaCerrada,TIME_DATE | TIME_MINUTES),
                m_direccion == DIR_VENTA ? "encima" : "debajo");
    DibujarFlechaRechazo(m_colorCancelado);
+   m_estructura.Descartar();   // La estructura de este intento ya no vale
 
 //--- CAMBIO DE ESTADO: de vuelta a esperar un rechazo
    m_estado            = SETUP_ESPERANDO_RECHAZO;
@@ -439,6 +493,7 @@ void CSetupAccel::ActivarPermiso(CFractales &niveles,const int indiceNivel)
    m_aperturaVelaRechazo = 0;
    m_rechazoConfirmado   = false;
    m_intentosRechazo     = 0;
+   m_estructura.Reiniciar();
 
 //--- VENTANA DE RECHAZO ---------------------------------------------
 //--- iBarShift(símbolo, temporalidad, hora, exacto) devuelve el
@@ -535,6 +590,7 @@ void CSetupAccel::CancelarPermiso(const string motivo)
    ObjectSetInteger(0,nombreZona,OBJPROP_RAY_RIGHT,false);
    ObjectSetInteger(0,nombreZona,OBJPROP_COLOR,m_colorCancelado);
    ActualizarTexto(motivo,m_colorCancelado);
+   m_estructura.Descartar();
 
 //--- CAMBIO DE ESTADO: vuelta al inicio
    m_estado          = SETUP_ESPERANDO_RUPTURA;
@@ -611,8 +667,18 @@ string CSetupAccel::TextoEtapa() const
                 ? StringFormat("esperando rechazo %s (vela %d/%d)",temporalidad,m_numeroVelaEnVentana,m_velasVentanaRechazo)
                 : StringFormat("esperando rechazo %s",temporalidad));
       case SETUP_RECHAZO:
-         return(m_rechazoConfirmado ? StringFormat("rechazo %s confirmado",temporalidad)
-                                    : StringFormat("rechazo %s en curso",temporalidad));
+        {
+         //--- Las llaves {} dentro de un case permiten declarar variables locales
+         const string textoRechazo = m_rechazoConfirmado ? StringFormat("rechazo %s confirmado",temporalidad)
+                                                         : StringFormat("rechazo %s en curso",temporalidad);
+         const string temporalidadEstructura = NombreTemporalidad(m_estructura.Temporalidad());
+         const string textoEstructura = m_estructura.Marcada()
+                                        ? StringFormat("estructura %s en %s",temporalidadEstructura,
+                                                       DoubleToString(m_estructura.PrecioLinea(),
+                                                                      (int)SymbolInfoInteger(m_simbolo,SYMBOL_DIGITS)))
+                                        : StringFormat("buscando estructura %s",temporalidadEstructura);
+         return(textoRechazo + " | " + textoEstructura);
+        }
       default:
          return("");
      }
@@ -642,6 +708,7 @@ string CSetupAccel::TextoEstado() const
 void CSetupAccel::Limpiar()
   {
    ObjectsDeleteAll(0,m_prefijoObjetos);
+   m_estructura.Reiniciar();
    m_estado          = SETUP_ESPERANDO_RUPTURA;
    m_direccion       = DIR_NINGUNA;
    m_indiceNivelRoto = -1;
