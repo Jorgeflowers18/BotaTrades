@@ -46,6 +46,13 @@ enum ENUM_DIRECCION
    DIR_VENTA   = -1
   };
 
+//--- Dónde se coloca el Stop Loss de la entrada
+enum ENUM_MODO_STOP_LOSS
+  {
+   SL_EXTREMO_BARRIDA = 0,  // Extremo de la barrida (más allá de la línea de H1)
+   SL_BORDE_GAP       = 1   // Borde exterior del Gap
+  };
+
 //====================================================================
 // SECCIÓN 3: ESTRUCTURAS
 //====================================================================

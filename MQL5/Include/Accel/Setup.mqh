@@ -14,6 +14,8 @@
 //|   ESPERANDO_RECHAZO --(vela de M5 vuelve)---> RECHAZO            |
 //|   RECHAZO --(esa vela cierra por fuera)-----> ESPERANDO_RECHAZO  |
 //|   (dentro de RECHAZO se marca la línea de estructura en M1)      |
+//|   RECHAZO --(cierre tras la estructura + Gap)-> ORDEN_PENDIENTE  |
+//|   ORDEN_PENDIENTE --(precio llega a la mitad)-> ESPERANDO_RUPTURA|
 //|   cualquiera --(cancelación)----------------> ESPERANDO_RUPTURA  |
 //|                                                                  |
 //| Fase 2: ruptura de una línea de liquidez => permiso de trading.  |
@@ -28,11 +30,19 @@
 //| Fase 4: estructura en M1 (ver EstructuraM1.mqh).                 |
 //|  - Al activarse el rechazo se marca la línea del tridente en M1. |
 //|  - Si el rechazo falla o se cancela el permiso, se descarta.     |
+//| Fase 5: Gap y entrada (ver Gap.mqh y Orden.mqh).                 |
+//|  - Una vela de M1 CIERRA más allá de la línea de estructura.     |
+//|  - Se busca un Gap en M1 en la dirección de la entrada.          |
+//|  - Con ambos, se coloca una orden límite en la mitad del Gap.    |
+//|  - La orden se borra si el setup se cancela antes de ejecutarse. |
+//|  - Al ejecutarse, el setup termina (una entrada por setup).      |
 //| El permiso se cancela si:                                        |
 //|  - pasan N velas de M5 sin rechazo,                              |
 //|  - el precio se aleja demasiado de la línea (ruptura real),      |
 //|  - el precio toca otra línea activa (reinicio),                  |
-//|  - se rompe otra línea (el setup pasa a la nueva).               |
+//|  - se rompe otra línea (el setup pasa a la nueva),               |
+//|  - con orden pendiente: una vela de M5 cierra por fuera de la    |
+//|    línea de H1, o la orden expira.                               |
 //+------------------------------------------------------------------+
 
 //====================================================================
@@ -46,6 +56,8 @@
 //--- EstructuraM1.mqh incluye a su vez Fractales.mqh y Tipos.mqh, así que
 //--- con esta línea tenemos CFractales, CEstructuraM1, SNivel y los enum.
 #include "EstructuraM1.mqh"
+#include "Gap.mqh"     // CGapM1
+#include "Orden.mqh"   // COrdenEntrada (incluye la librería estándar Trade.mqh)
 
 //====================================================================
 // SECCIÓN 2: TIPOS DE DATOS PROPIOS
@@ -56,7 +68,8 @@ enum ENUM_ESTADO_SETUP
   {
    SETUP_ESPERANDO_RUPTURA = 0,   // Sin permiso: esperando ruptura
    SETUP_ESPERANDO_RECHAZO = 1,   // Línea rota: esperando la vela de vuelta
-   SETUP_RECHAZO           = 2    // Vela de rechazo activa (en curso o confirmada)
+   SETUP_RECHAZO           = 2,   // Vela de rechazo activa (en curso o confirmada)
+   SETUP_ORDEN_PENDIENTE   = 3    // Orden límite colocada en la mitad del Gap
   };
 
 //--- ENUM_DIRECCION (compra / venta) está en Tipos.mqh
@@ -96,6 +109,15 @@ private:
    //--- Un objeto de clase puede ser miembro de otra clase. Aquí el Setup
    //--- "tiene" una línea de estructura y la controla (composición).
    CEstructuraM1     m_estructura;
+   bool              m_estructuraRota;             // Una vela de M1 cerró más allá de la estructura
+   datetime          m_aperturaUltimaVelaM1;       // Para detectar vela nueva en M1
+
+   //--- Gap y orden de entrada
+   CGapM1            m_gap;
+   COrdenEntrada     m_orden;
+   ENUM_MODO_STOP_LOSS m_modoStopLoss;
+   double            m_margenStopLoss;             // Distancia extra más allá del SL base (precio)
+   int               m_velasExpiracionOrden;       // Velas de M1 sin ejecutarse (0 = sin límite)
 
    //--- Métodos internos
    //--- "CFractales &niveles": recibe el objeto por referencia (&), es
@@ -107,6 +129,10 @@ private:
    bool              DetectarRechazo(const double precioBid);
    void              MarcarRechazoFallido(const datetime aperturaVelaCerrada);
    bool              IntentarMarcarEstructura();
+   bool              ProcesarEntradaM1();
+   bool              ColocarOrden();
+   bool              RevisarOrden();
+   void              TerminarSetup(const string motivo,const bool conExito);
    void              DibujarFlechaRechazo(const color colorFlecha);
    void              ActualizarTexto(const string textoExtra,const color colorTexto);
    string            NombreObjeto(const string sufijo) const;
@@ -127,6 +153,12 @@ public:
    void              ConfigurarEstructura(const ENUM_TIMEFRAMES temporalidad,const int velasIzquierda,
                                           const int velasDerecha,const int velasBusqueda,
                                           const color colorLinea);
+   void              ConfigurarEntrada(const double tamanoMinimoGap,const color colorGap,
+                                       const ENUM_MODO_STOP_LOSS modoStopLoss,const double margenStopLoss,
+                                       const double ratioBeneficio,const int velasExpiracionOrden,
+                                       const double loteFijo,const ulong numeroMagico,const bool enviarOrdenes,
+                                       const color colorEntrada,const color colorStopLoss,
+                                       const color colorTakeProfit);
    bool              Procesar(CFractales &niveles);
    void              Limpiar();
    string            TextoEstado() const;
@@ -143,6 +175,7 @@ public:
    double            PrecioExtremo() const       { return m_precioExtremo; }
    bool              EstructuraMarcada() const   { return m_estructura.Marcada(); }
    double            PrecioEstructura() const    { return m_estructura.PrecioLinea(); }
+   bool              OrdenPendiente() const      { return m_estado == SETUP_ORDEN_PENDIENTE; }
   };
 
 //====================================================================
@@ -165,7 +198,12 @@ CSetupAccel::CSetupAccel() : m_simbolo(""),
                              m_numeroVelaEnVentana(0),
                              m_aperturaVelaRechazo(0),
                              m_rechazoConfirmado(false),
-                             m_intentosRechazo(0)
+                             m_intentosRechazo(0),
+                             m_estructuraRota(false),
+                             m_aperturaUltimaVelaM1(0),
+                             m_modoStopLoss(SL_EXTREMO_BARRIDA),
+                             m_margenStopLoss(0.0),
+                             m_velasExpiracionOrden(0)
   {
 //--- ZeroMemory pone a cero todos los campos de un struct.
 //--- Los structs no se pueden inicializar en la lista de arriba.
@@ -199,6 +237,25 @@ void CSetupAccel::ConfigurarEstructura(const ENUM_TIMEFRAMES temporalidad,const 
   {
    m_estructura.Configurar(m_simbolo,temporalidad,velasIzquierda,velasDerecha,velasBusqueda,
                            colorLinea,m_colorCancelado);
+  }
+
+//+------------------------------------------------------------------+
+//| Configura el Gap y la orden. Llamar DESPUÉS de                   |
+//| ConfigurarEstructura: el Gap usa la temporalidad de la estructura.|
+//+------------------------------------------------------------------+
+void CSetupAccel::ConfigurarEntrada(const double tamanoMinimoGap,const color colorGap,
+                                    const ENUM_MODO_STOP_LOSS modoStopLoss,const double margenStopLoss,
+                                    const double ratioBeneficio,const int velasExpiracionOrden,
+                                    const double loteFijo,const ulong numeroMagico,const bool enviarOrdenes,
+                                    const color colorEntrada,const color colorStopLoss,
+                                    const color colorTakeProfit)
+  {
+   m_modoStopLoss         = modoStopLoss;
+   m_margenStopLoss       = MathMax(margenStopLoss,0.0);
+   m_velasExpiracionOrden = MathMax(velasExpiracionOrden,0);
+   m_gap.Configurar(m_simbolo,m_estructura.Temporalidad(),tamanoMinimoGap,colorGap,m_colorCancelado);
+   m_orden.Configurar(m_simbolo,numeroMagico,loteFijo,ratioBeneficio,enviarOrdenes,
+                      colorEntrada,colorStopLoss,colorTakeProfit,m_colorCancelado);
   }
 
 //====================================================================
@@ -306,6 +363,15 @@ bool CSetupAccel::Procesar(CFractales &niveles)
    if(m_estado == SETUP_RECHAZO && !m_estructura.Marcada() && IntentarMarcarEstructura())
       hayCambios = true;
 
+//--- PASO 8: con la estructura marcada, buscar ruptura + Gap y colocar
+//---         la orden (una vez por vela de M1)
+   if(m_estado == SETUP_RECHAZO && m_estructura.Marcada() && ProcesarEntradaM1())
+      hayCambios = true;
+
+//--- PASO 9: con la orden colocada, vigilarla ---------------------------
+   if(m_estado == SETUP_ORDEN_PENDIENTE && RevisarOrden())
+      hayCambios = true;
+
    return(hayCambios);
   }
 
@@ -365,6 +431,16 @@ bool CSetupAccel::RevisarVelaCerrada()
             ActualizarTexto("",m_colorActivo);
             hayCambios = true;
            }
+     }
+
+//--- CONTROL: con la orden ya colocada, si una vela de M5 cierra por fuera
+//--- de la línea de H1, la barrida dejó de ser válida: se borra la orden.
+   if(m_estado == SETUP_ORDEN_PENDIENTE && cerroPorFuera)
+     {
+      CancelarPermiso(StringFormat("una vela de %s cerró por %s de la línea con la orden pendiente",
+                                   NombreTemporalidad(m_temporalidadRechazo),
+                                   m_direccion == DIR_VENTA ? "encima" : "debajo"));
+      return(true);
      }
 
 //--- CONTROL: ventana agotada sin rechazo.
@@ -427,8 +503,13 @@ bool CSetupAccel::DetectarRechazo(const double precioBid)
                m_direccion == DIR_VENTA ? "por debajo de" : "por encima de");
    DibujarFlechaRechazo(m_colorActivo);
 
-//--- Nueva línea de estructura para este intento de rechazo
+//--- Nueva línea de estructura para este intento de rechazo.
+//--- m_aperturaUltimaVelaM1 = vela actual de M1: así solo cuentan los
+//--- cierres de M1 POSTERIORES a la activación del rechazo.
    m_estructura.Reiniciar();
+   m_gap.Reiniciar();
+   m_estructuraRota       = false;
+   m_aperturaUltimaVelaM1 = iTime(m_simbolo,m_estructura.Temporalidad(),0);
    IntentarMarcarEstructura();
 
    ActualizarTexto("",m_colorActivo);
@@ -466,6 +547,8 @@ void CSetupAccel::MarcarRechazoFallido(const datetime aperturaVelaCerrada)
                m_direccion == DIR_VENTA ? "encima" : "debajo");
    DibujarFlechaRechazo(m_colorCancelado);
    m_estructura.Descartar();   // La estructura de este intento ya no vale
+   m_gap.Descartar();
+   m_estructuraRota = false;
 
 //--- CAMBIO DE ESTADO: de vuelta a esperar un rechazo
    m_estado            = SETUP_ESPERANDO_RECHAZO;
@@ -494,6 +577,8 @@ void CSetupAccel::ActivarPermiso(CFractales &niveles,const int indiceNivel)
    m_rechazoConfirmado   = false;
    m_intentosRechazo     = 0;
    m_estructura.Reiniciar();
+   m_gap.Reiniciar();
+   m_estructuraRota      = false;
 
 //--- VENTANA DE RECHAZO ---------------------------------------------
 //--- iBarShift(símbolo, temporalidad, hora, exacto) devuelve el
@@ -574,28 +659,186 @@ void CSetupAccel::ActivarPermiso(CFractales &niveles,const int indiceNivel)
   }
 
 //+------------------------------------------------------------------+
-//| Cancela el permiso, deja el dibujo en gris con el motivo y       |
-//| vuelve al estado inicial.                                        |
+//| Cancela el setup: borra la orden si la hay, deja todo en gris.   |
 //+------------------------------------------------------------------+
 void CSetupAccel::CancelarPermiso(const string motivo)
   {
-   PrintFormat("Accel: permiso cancelado (%s)",motivo);
+   TerminarSetup(motivo,false);
+  }
+
+//+------------------------------------------------------------------+
+//| Cierra el setup y vuelve al estado inicial.                      |
+//|  conExito = true:  la entrada se activó; el dibujo conserva color.|
+//|  conExito = false: cancelación; la orden se borra, todo en gris. |
+//+------------------------------------------------------------------+
+void CSetupAccel::TerminarSetup(const string motivo,const bool conExito)
+  {
+   PrintFormat("Accel: setup %s (%s)",conExito ? "terminado" : "cancelado",motivo);
 
    const string nombreResalte = NombreObjeto("RES");
    const string nombreZona    = NombreObjeto("ZONA");
+   const color  colorFinal    = conExito ? m_colorActivo : m_colorCancelado;
 
-//--- DIBUJO: todo a gris y la zona termina en el momento actual
-   ObjectSetInteger(0,nombreResalte,OBJPROP_COLOR,m_colorCancelado);
+//--- DIBUJO: la zona del permiso termina en el momento actual
+   ObjectSetInteger(0,nombreResalte,OBJPROP_COLOR,colorFinal);
    ObjectMove(0,nombreZona,1,TimeCurrent(),m_nivelRoto.precio);
    ObjectSetInteger(0,nombreZona,OBJPROP_RAY_RIGHT,false);
-   ObjectSetInteger(0,nombreZona,OBJPROP_COLOR,m_colorCancelado);
-   ActualizarTexto(motivo,m_colorCancelado);
-   m_estructura.Descartar();
+   ObjectSetInteger(0,nombreZona,OBJPROP_COLOR,colorFinal);
+   ActualizarTexto(motivo,colorFinal);
+
+   if(conExito)
+     {
+      m_estructura.Cerrar();
+      m_gap.Cerrar();
+     }
+   else
+     {
+      m_orden.Cancelar();   // Borra la orden pendiente del broker si existe
+      m_estructura.Descartar();
+      m_gap.Descartar();
+     }
 
 //--- CAMBIO DE ESTADO: vuelta al inicio
    m_estado          = SETUP_ESPERANDO_RUPTURA;
    m_direccion       = DIR_NINGUNA;
    m_indiceNivelRoto = -1;
+   m_estructuraRota  = false;
+  }
+
+//====================================================================
+// SECCIÓN 7B: RUPTURA DE ESTRUCTURA, GAP Y ORDEN
+//====================================================================
+
+//+------------------------------------------------------------------+
+//| Se ejecuta una vez por vela nueva de M1 mientras el rechazo está |
+//| activo y la estructura marcada.                                  |
+//|  1) ¿La vela que cerró rompió la estructura? (cierre más allá)   |
+//|  2) Con la estructura rota, ¿hay Gap?                            |
+//|  3) Con ambos, se coloca la orden en la mitad del Gap.           |
+//| Devuelve true si hubo cambios en el dibujo.                      |
+//+------------------------------------------------------------------+
+bool CSetupAccel::ProcesarEntradaM1()
+  {
+   const ENUM_TIMEFRAMES temporalidadM1 = m_estructura.Temporalidad();
+
+//--- DETECCIÓN DE VELA NUEVA
+   const datetime aperturaVelaActual = iTime(m_simbolo,temporalidadM1,0);
+   if(aperturaVelaActual == 0 || aperturaVelaActual == m_aperturaUltimaVelaM1)
+      return(false);
+   m_aperturaUltimaVelaM1 = aperturaVelaActual;
+
+   bool hayCambios = false;
+   const int digitosSimbolo = (int)SymbolInfoInteger(m_simbolo,SYMBOL_DIGITS);
+
+//--- 1) RUPTURA DE LA ESTRUCTURA ----------------------------------------
+   if(!m_estructuraRota)
+     {
+      const double cierreVelaCerrada = iClose(m_simbolo,temporalidadM1,1);
+      if(cierreVelaCerrada <= 0.0)
+         return(false);
+
+      //--- En venta: la vela debe CERRAR por debajo del piso de M1
+      const bool cerroMasAlla = (m_direccion == DIR_VENTA) ? (cierreVelaCerrada < m_estructura.PrecioLinea())
+                                                           : (cierreVelaCerrada > m_estructura.PrecioLinea());
+      if(!cerroMasAlla)
+         return(false);
+
+      m_estructuraRota = true;
+      PrintFormat("Accel: estructura %s ROTA (cierre %s %s de %s)",
+                  NombreTemporalidad(temporalidadM1),DoubleToString(cierreVelaCerrada,digitosSimbolo),
+                  m_direccion == DIR_VENTA ? "por debajo" : "por encima",
+                  DoubleToString(m_estructura.PrecioLinea(),digitosSimbolo));
+      ActualizarTexto("",m_colorActivo);
+      hayCambios = true;
+     }
+
+//--- 2) GAP --------------------------------------------------------------
+//--- Solo cuentan los Gaps formados desde la vela de rechazo de M5.
+   if(!m_gap.Encontrado())
+     {
+      const string nombreBase = NombreObjeto("GAP" + IntegerToString(m_intentosRechazo));
+      if(!m_gap.Buscar(m_direccion,m_aperturaVelaRechazo,nombreBase))
+        {
+         if(hayCambios)
+            return(true);
+         return(false);   // Sin Gap todavía: se reintenta en la próxima vela de M1
+        }
+      PrintFormat("Accel: GAP encontrado %s - %s (mitad %s)",
+                  DoubleToString(m_gap.PrecioInferior(),digitosSimbolo),
+                  DoubleToString(m_gap.PrecioSuperior(),digitosSimbolo),
+                  DoubleToString(m_gap.PrecioMitad(),digitosSimbolo));
+     }
+
+//--- 3) ORDEN --------------------------------------------------------------
+   if(!ColocarOrden())
+     {
+      //--- No se pudo colocar (p. ej. el precio ya pasó la mitad): se descarta
+      //--- este Gap para buscar otro en la próxima vela.
+      m_gap.Descartar();
+     }
+   return(true);
+  }
+
+//+------------------------------------------------------------------+
+//| Calcula el Stop Loss y pide a COrdenEntrada que coloque la orden.|
+//+------------------------------------------------------------------+
+bool CSetupAccel::ColocarOrden()
+  {
+   const bool esVenta = (m_direccion == DIR_VENTA);
+
+//--- STOP LOSS -----------------------------------------------------------
+//--- Base según el modo elegido + margen extra, siempre del lado "malo":
+//--- por encima en venta, por debajo en compra.
+   double precioStopLoss;
+   if(m_modoStopLoss == SL_EXTREMO_BARRIDA)
+      precioStopLoss = esVenta ? m_precioExtremo + m_margenStopLoss : m_precioExtremo - m_margenStopLoss;
+   else
+      precioStopLoss = esVenta ? m_gap.PrecioSuperior() + m_margenStopLoss
+                               : m_gap.PrecioInferior() - m_margenStopLoss;
+
+   const string nombreBase = NombreObjeto("ORD" + IntegerToString(m_intentosRechazo));
+   if(!m_orden.Colocar(m_direccion,m_gap.PrecioMitad(),precioStopLoss,nombreBase))
+      return(false);
+
+//--- CAMBIO DE ESTADO: orden colocada
+   m_estado = SETUP_ORDEN_PENDIENTE;
+   ActualizarTexto("",m_colorActivo);
+   return(true);
+  }
+
+//+------------------------------------------------------------------+
+//| Vigila la orden pendiente en cada tick.                          |
+//+------------------------------------------------------------------+
+bool CSetupAccel::RevisarOrden()
+  {
+   const ENUM_RESULTADO_ORDEN resultado = m_orden.Revisar();
+
+   if(resultado == ORDEN_EJECUTADA)
+     {
+      TerminarSetup(StringFormat("ENTRADA ACTIVADA en %s",
+                                 DoubleToString(m_orden.PrecioEntrada(),(int)SymbolInfoInteger(m_simbolo,SYMBOL_DIGITS))),
+                    true);
+      return(true);
+     }
+   if(resultado == ORDEN_CANCELADA)
+     {
+      CancelarPermiso("la orden desapareció sin ejecutarse");
+      return(true);
+     }
+
+//--- CONTROL: expiración (en velas de M1 desde que se colocó)
+   if(m_velasExpiracionOrden > 0)
+     {
+      const ENUM_TIMEFRAMES temporalidadM1 = m_estructura.Temporalidad();
+      const int velasTranscurridas = Bars(m_simbolo,temporalidadM1,m_orden.TiempoColocacion(),TimeCurrent()) - 1;
+      if(velasTranscurridas >= m_velasExpiracionOrden)
+        {
+         CancelarPermiso(StringFormat("orden expirada tras %d velas de %s",m_velasExpiracionOrden,
+                                      NombreTemporalidad(temporalidadM1)));
+         return(true);
+        }
+     }
+   return(false);
   }
 
 //====================================================================
@@ -677,7 +920,19 @@ string CSetupAccel::TextoEtapa() const
                                                        DoubleToString(m_estructura.PrecioLinea(),
                                                                       (int)SymbolInfoInteger(m_simbolo,SYMBOL_DIGITS)))
                                         : StringFormat("buscando estructura %s",temporalidadEstructura);
-         return(textoRechazo + " | " + textoEstructura);
+         string textoEntrada = "";
+         if(m_estructuraRota)
+            textoEntrada = m_gap.Encontrado() ? " | gap encontrado" : " | estructura rota, buscando gap";
+         return(textoRechazo + " | " + textoEstructura + textoEntrada);
+        }
+      case SETUP_ORDEN_PENDIENTE:
+        {
+         const int digitosSimbolo = (int)SymbolInfoInteger(m_simbolo,SYMBOL_DIGITS);
+         return(StringFormat("%s en %s (mitad del gap) | SL %s | TP %s",
+                             m_direccion == DIR_VENTA ? "SELL LIMIT" : "BUY LIMIT",
+                             DoubleToString(m_orden.PrecioEntrada(),digitosSimbolo),
+                             DoubleToString(m_orden.PrecioStopLoss(),digitosSimbolo),
+                             DoubleToString(m_orden.PrecioTakeProfit(),digitosSimbolo)));
         }
       default:
          return("");
@@ -707,8 +962,13 @@ string CSetupAccel::TextoEstado() const
 //+------------------------------------------------------------------+
 void CSetupAccel::Limpiar()
   {
+//--- Si se quita el EA con una orden pendiente, se borra del broker:
+//--- el estado del setup se pierde y nadie la vigilaría.
+   m_orden.Cancelar();
    ObjectsDeleteAll(0,m_prefijoObjetos);
    m_estructura.Reiniciar();
+   m_gap.Reiniciar();
+   m_estructuraRota  = false;
    m_estado          = SETUP_ESPERANDO_RUPTURA;
    m_direccion       = DIR_NINGUNA;
    m_indiceNivelRoto = -1;

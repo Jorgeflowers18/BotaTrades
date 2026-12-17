@@ -16,7 +16,8 @@
 //| QUÉ TRIDENTE SE ELIGE                                            |
 //|  El más reciente que cumpla:                                     |
 //|   1. Es fractal de mínimo (venta) o de máximo (compra) con las   |
-//|      velas a izquierda y derecha configuradas.                   |
+//|      velas a izquierda y derecha configuradas (por defecto 1 y 1:|
+//|      el tridente de 3 velas).                                    |
 //|   2. Está entre el precio actual y la línea de H1: en venta, por |
 //|      debajo del precio actual y por debajo de la línea de H1.    |
 //|   3. Ninguna vela de M1 posterior cerró más allá de él (no está  |
@@ -61,7 +62,7 @@ private:
 
    bool              BuscarTridente(const ENUM_DIRECCION direccion,const double precioLineaH1,
                                     double &precioEncontrado,datetime &tiempoEncontrado) const;
-   void              Dibujar(const color colorObjetos,const bool prolongar);
+   void              Dibujar(const color colorObjetos,const bool prolongar,const string texto);
 
 public:
                      CEstructuraM1();
@@ -74,6 +75,7 @@ public:
    bool              IntentarMarcar(const ENUM_DIRECCION direccion,const double precioLineaH1,
                                     const string nombreBaseObjetos);
    void              Descartar();
+   void              Cerrar();
 
    //--- Consultas
    bool              Marcada() const        { return m_marcada; }
@@ -87,7 +89,7 @@ public:
 //====================================================================
 CEstructuraM1::CEstructuraM1() : m_simbolo(""),
                                  m_temporalidad(PERIOD_M1),
-                                 m_velasIzquierda(3),
+                                 m_velasIzquierda(1),
                                  m_velasDerecha(1),
                                  m_velasBusqueda(30),
                                  m_colorLinea(clrMediumOrchid),
@@ -254,7 +256,7 @@ bool CEstructuraM1::IntentarMarcar(const ENUM_DIRECCION direccion,const double p
    m_nombreLinea        = nombreBaseObjetos + "_L";
    m_nombreTexto        = nombreBaseObjetos + "_T";
 
-   Dibujar(m_colorLinea,true);
+   Dibujar(m_colorLinea,true,"Estructura " + StringSubstr(EnumToString(m_temporalidad),7));
    return(true);
   }
 
@@ -266,7 +268,19 @@ void CEstructuraM1::Descartar()
   {
    if(!m_marcada)
       return;
-   Dibujar(m_colorDescartada,false);
+   Dibujar(m_colorDescartada,false,"Estructura descartada");
+   Reiniciar();
+  }
+
+//+------------------------------------------------------------------+
+//| La línea cumplió su función (entrada activada): se corta en el   |
+//| momento actual pero conserva su color.                           |
+//+------------------------------------------------------------------+
+void CEstructuraM1::Cerrar()
+  {
+   if(!m_marcada)
+      return;
+   Dibujar(m_colorLinea,false,"Estructura " + StringSubstr(EnumToString(m_temporalidad),7));
    Reiniciar();
   }
 
@@ -276,9 +290,9 @@ void CEstructuraM1::Descartar()
 
 //+------------------------------------------------------------------+
 //| prolongar = true:  línea activa, se extiende a la derecha.       |
-//| prolongar = false: línea descartada, termina en el momento actual.|
+//| prolongar = false: línea terminada, se corta en el momento actual.|
 //+------------------------------------------------------------------+
-void CEstructuraM1::Dibujar(const color colorObjetos,const bool prolongar)
+void CEstructuraM1::Dibujar(const color colorObjetos,const bool prolongar,const string texto)
   {
    const datetime tiempoFin = prolongar ? m_tiempoTridente + PeriodSeconds(m_temporalidad) : TimeCurrent();
 
@@ -312,9 +326,7 @@ void CEstructuraM1::Dibujar(const color colorObjetos,const bool prolongar)
       ObjectSetInteger(0,m_nombreTexto,OBJPROP_SELECTABLE,false);
       ObjectSetInteger(0,m_nombreTexto,OBJPROP_HIDDEN,true);
      }
-   ObjectSetString(0,m_nombreTexto,OBJPROP_TEXT,
-                   prolongar ? "Estructura " + StringSubstr(EnumToString(m_temporalidad),7)
-                             : "Estructura descartada");
+   ObjectSetString(0,m_nombreTexto,OBJPROP_TEXT,texto);
    ObjectSetInteger(0,m_nombreTexto,OBJPROP_COLOR,colorObjetos);
   }
 

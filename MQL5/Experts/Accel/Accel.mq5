@@ -6,13 +6,16 @@
 //| Fase 2: ruptura de una línea => permiso de trading.              |
 //| Fase 3: rechazo en M5 (vela que vuelve por dentro de la línea).  |
 //| Fase 4: línea de estructura (tridente) en M1.                    |
-//| Aún NO abre operaciones.                                         |
+//| Fase 5: Gap en M1 y orden límite en su mitad.                    |
+//| El lote es FIJO de forma provisional (falta la gestión de riesgo).|
 //|                                                                  |
 //| CÓMO ESTÁ ORGANIZADO                                             |
 //|  Este archivo es el EA: define los parámetros y responde a los   |
 //|  EVENTOS de MetaTrader (OnInit, OnTick...). La lógica está en:   |
 //|   - Include\Accel\Fractales.mqh -> niveles y rupturas (CFractales)|
 //|   - Include\Accel\EstructuraM1.mqh -> tridente en M1 (CEstructuraM1)|
+//|   - Include\Accel\Gap.mqh       -> Gap (FVG) en M1 (CGapM1)        |
+//|   - Include\Accel\Orden.mqh     -> orden pendiente (COrdenEntrada) |
 //|   - Include\Accel\Setup.mqh     -> máquina de estados (CSetupAccel)|
 //|   - Include\Accel\Tipos.mqh     -> enum y struct comunes          |
 //|                                                                  |
@@ -31,8 +34,8 @@
 // #property da información sobre el programa. Se ve en la ventana de
 // propiedades del EA en MetaTrader.
 #property copyright   "BotaTrades"
-#property version     "0.40"
-#property description "Estrategia Accel - Fase 4: niveles, ruptura, rechazo en M5 y estructura en M1"
+#property version     "0.50"
+#property description "Estrategia Accel - Fase 5: niveles, ruptura, rechazo M5, estructura M1, Gap y entrada"
 
 //====================================================================
 // SECCIÓN 2: INCLUDES
@@ -73,9 +76,21 @@ input int               InpVelasVentanaRechazo   = 5;              // Velas máx
 
 input group "Estructura (tridente)"
 input ENUM_TIMEFRAMES   InpTemporalidadEstructura   = PERIOD_M1;   // Temporalidad del tridente
-input int               InpVelasIzquierdaEstructura = 3;           // Velas a la izquierda del tridente
+input int               InpVelasIzquierdaEstructura = 1;           // Velas a la izquierda del tridente
 input int               InpVelasDerechaEstructura   = 1;           // Velas a la derecha (confirmación)
 input int               InpVelasBusquedaEstructura  = 30;          // Velas hacia atrás donde buscar el tridente
+
+input group "Gap y entrada"
+input double              InpTamanoMinimoGap      = 0.0;                // Tamaño mínimo del Gap (precio)
+input ENUM_MODO_STOP_LOSS InpModoStopLoss         = SL_EXTREMO_BARRIDA; // Dónde va el Stop Loss
+input double              InpMargenStopLoss       = 0.0;                // Margen extra del Stop Loss (precio)
+input double              InpRatioBeneficio       = 2.0;                // Take Profit = riesgo x ratio (2 = 1:2)
+input int                 InpVelasExpiracionOrden = 0;                  // Velas de M1 para que expire la orden (0 = nunca)
+
+input group "Ejecución"
+input bool                InpEnviarOrdenes        = true;               // Enviar órdenes al broker (false = simulado)
+input double              InpLoteFijo             = 0.10;               // Lote fijo (provisional, hasta la gestión de riesgo)
+input ulong               InpNumeroMagico         = 260001;             // Número mágico de las órdenes del EA
 
 input group "Dibujo"
 input color             InpColorMaximo           = clrTomato;      // Color nivel de máximo
@@ -85,6 +100,10 @@ input bool              InpMostrarRotos          = true;           // Mostrar ni
 input color             InpColorSetupActivo      = clrGold;        // Color del setup activo
 input color             InpColorSetupCancelado   = clrDarkGray;    // Color del setup cancelado
 input color             InpColorEstructura       = clrMediumOrchid;// Color de la línea de estructura
+input color             InpColorGap              = clrLightSkyBlue;// Color del Gap
+input color             InpColorEntrada          = clrOrange;      // Color de la línea de entrada
+input color             InpColorStopLoss         = clrRed;         // Color del Stop Loss
+input color             InpColorTakeProfit       = clrLimeGreen;   // Color del Take Profit
 
 //====================================================================
 // SECCIÓN 4: VARIABLES GLOBALES
@@ -181,6 +200,18 @@ int OnInit()
       return(INIT_PARAMETERS_INCORRECT);
      }
 
+   if(InpTamanoMinimoGap < 0.0 || InpMargenStopLoss < 0.0 || InpVelasExpiracionOrden < 0)
+     {
+      Print("Accel: el tamaño del Gap, el margen del SL y la expiración no pueden ser negativos");
+      return(INIT_PARAMETERS_INCORRECT);
+     }
+
+   if(InpRatioBeneficio <= 0.0 || InpLoteFijo <= 0.0)
+     {
+      Print("Accel: el ratio de beneficio y el lote deben ser mayores que 0");
+      return(INIT_PARAMETERS_INCORRECT);
+     }
+
 //--- CONFIGURACIÓN DE LOS MÓDULOS -----------------------------------
 //--- _Symbol es una variable predefinida: el símbolo de la gráfica donde
 //--- está el EA (ej. "US100").
@@ -193,6 +224,10 @@ int OnInit()
 //--- color de cancelado que Configurar acaba de guardar.
    g_setup.ConfigurarEstructura(InpTemporalidadEstructura,InpVelasIzquierdaEstructura,
                                 InpVelasDerechaEstructura,InpVelasBusquedaEstructura,InpColorEstructura);
+//--- Y esta DESPUÉS de ConfigurarEstructura: el Gap usa su temporalidad (M1).
+   g_setup.ConfigurarEntrada(InpTamanoMinimoGap,InpColorGap,InpModoStopLoss,InpMargenStopLoss,
+                             InpRatioBeneficio,InpVelasExpiracionOrden,InpLoteFijo,InpNumeroMagico,
+                             InpEnviarOrdenes,InpColorEntrada,InpColorStopLoss,InpColorTakeProfit);
 
 //--- TEMPORIZADOR ------------------------------------------------------
 //--- Con el mercado cerrado no llegan ticks y OnTick no se ejecuta.
@@ -215,7 +250,8 @@ void OnDeinit(const int motivo)
    EventKillTimer();   // Detiene el temporizador
    Comment("");        // Borra el texto de la esquina
 
-//--- En el probador se dejan los dibujos para revisarlos al terminar la prueba
+//--- En el probador se dejan los dibujos para revisarlos al terminar la prueba.
+//--- Fuera del probador, Limpiar también borra la orden pendiente si la hay.
    if(!MQLInfoInteger(MQL_TESTER))
      {
       g_setup.Limpiar();

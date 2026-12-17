@@ -2,9 +2,9 @@
 
 Expert Advisor para MetaTrader 5 que se desarrolla por fases.
 
-## Estado actual: Fase 4 — estructura en M1
+## Estado actual: Fase 5 — Gap y entrada
 
-El EA **no abre operaciones** todavía.
+El EA ya coloca órdenes, pero con un **lote fijo provisional**: la gestión de riesgo es la siguiente fase. Puedes desactivar el envío al broker con el parámetro "Enviar órdenes" (modo simulado).
 
 ### Fase 1: niveles de liquidez
 
@@ -51,11 +51,28 @@ Al activarse el rechazo en M5 se marca en M1 la **línea del tridente**: un piso
 
 Se elige el tridente **más reciente** que cumpla todo esto:
 
-1. Es un fractal de mínimo (venta) o de máximo (compra) con 3 velas a la izquierda y 1 a la derecha, valores configurables.
+1. Es un tridente de 3 velas: 1 a la izquierda y 1 a la derecha (configurable). En venta, un mínimo; en compra, un máximo.
 2. Está entre el precio actual y la línea de H1. En venta: por debajo del precio actual y de la línea de H1.
 3. Ninguna vela de M1 posterior cerró más allá de él.
 
 Si no hay ninguno al activarse el rechazo, se vuelve a buscar en cada vela nueva de M1. Si el rechazo falla o se cancela el permiso, la línea se descarta (queda en gris).
+
+### Fase 5: Gap y entrada
+
+Con la línea de estructura marcada, en cada vela nueva de M1:
+
+1. **Ruptura de la estructura:** una vela de M1 **cierra** más allá de la línea. En venta, por debajo.
+2. **Gap (FVG) de 3 velas:** se busca el más reciente en la dirección de la entrada, que cumpla estas condiciones:
+   - se formó desde la vela de rechazo de M5;
+   - mide al menos el tamaño mínimo;
+   - el precio todavía no volvió a su mitad.
+
+   En venta, el Gap existe si el low de la vela 1 es mayor que el high de la vela 3.
+3. **Orden límite en la mitad del Gap** (SELL LIMIT en venta, BUY LIMIT en compra):
+   - **Stop Loss:** en el extremo de la barrida (por defecto) o en el borde exterior del Gap, más un margen opcional.
+   - **Take Profit:** riesgo × ratio (2 por defecto, es decir 1:2).
+
+La orden se **borra** si el setup se cancela antes de ejecutarse. Eso pasa si el precio toca otra línea de H1, si se rompe otra línea, si una vela de M5 cierra por fuera de la línea de H1 o si la orden expira (opcional). Cuando el precio llega a la mitad del Gap, la entrada se activa y el setup termina: **una entrada por setup**. Mientras haya una posición abierta del EA no se colocan nuevas órdenes.
 
 Las líneas que se rompieron en el pasado, antes de cargar el EA, se dibujan como rotas pero no generan permiso. El estado actual se muestra arriba a la izquierda de la gráfica, y los eventos se registran en la pestaña *Expertos*.
 
@@ -66,6 +83,8 @@ Las líneas que se rompieron en el pasado, antes de cargar el EA, se dibujan com
 | Línea dorada gruesa + línea dorada discontinua | Setup activo: línea rota y permiso en curso |
 | Flecha dorada sobre la línea | Vela de rechazo (gris si falló) |
 | Línea morada "Estructura M1" | Piso o techo del tridente en M1 (gris si se descartó) |
+| Rectángulo azul claro + línea punteada | Gap y su mitad (gris si se descartó) |
+| Líneas naranja / roja / verde | Entrada, Stop Loss y Take Profit de la orden |
 | Lo mismo en gris + texto con el motivo | Setup cancelado |
 
 ## Estructura
@@ -76,6 +95,8 @@ MQL5/
 ├── Include/Accel/Tipos.mqh        # enum y struct comunes a todos los módulos
 ├── Include/Accel/Fractales.mqh    # Reglas del fractal; detección, ruptura y dibujo de niveles
 ├── Include/Accel/EstructuraM1.mqh # Línea de estructura (tridente) en M1
+├── Include/Accel/Gap.mqh          # Gap (FVG) en M1
+├── Include/Accel/Orden.mqh        # Orden límite: colocar, vigilar y borrar
 └── Include/Accel/Setup.mqh        # Máquina de estados de la estrategia (permiso de trading)
 ```
 
@@ -101,8 +122,16 @@ MQL5/
 | Temporalidad del rechazo | M5 | Vela que vuelve por dentro de la línea |
 | Velas máximas para el rechazo | 5 (0 = sin límite) | Ventana tras la ruptura |
 | Temporalidad del tridente | M1 | Donde se marca la línea de estructura |
-| Velas a la izquierda / derecha del tridente | 3 / 1 | Relevancia y confirmación del tridente |
+| Velas a la izquierda / derecha del tridente | 1 / 1 | Tridente de 3 velas |
 | Velas de búsqueda del tridente | 30 | Cuántas velas hacia atrás se buscan |
+| Tamaño mínimo del Gap | 0 | En precio |
+| Modo del Stop Loss | Extremo de la barrida | O borde exterior del Gap |
+| Margen del Stop Loss | 0 | Distancia extra, en precio |
+| Ratio de beneficio | 2 | TP = riesgo × ratio |
+| Expiración de la orden | 0 (nunca) | En velas de M1 |
+| Enviar órdenes | Sí | No = modo simulado (solo dibuja) |
+| Lote fijo | 0.10 | Provisional, hasta la gestión de riesgo |
+| Número mágico | 260001 | Identifica las órdenes del EA |
 | Colores / mostrar rotos | — | Solo visual |
 
 ## Próximas fases
@@ -111,5 +140,5 @@ MQL5/
 2. ~~Ruptura del nivel~~ (permiso de trading)
 3. ~~Rechazo en M5~~
 4. ~~Línea de estructura (tridente) en M1~~
-5. Gap (FVG) en M1 y orden de entrada
+5. ~~Gap (FVG) en M1 y orden de entrada~~
 6. Gestión de riesgo
