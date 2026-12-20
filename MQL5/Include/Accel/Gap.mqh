@@ -4,29 +4,30 @@
 //+------------------------------------------------------------------+
 //| QUÉ HACE ESTE ARCHIVO                                            |
 //|  Busca un Gap (Fair Value Gap) en M1 en la dirección de la       |
-//|  entrada y lo dibuja. La mitad del Gap es el precio de entrada.  |
+//|  entrada y lo dibuja. El borde del Gap más cercano al precio es  |
+//|  el precio de entrada; el borde opuesto, el Stop Loss.           |
 //|                                                                  |
 //| QUÉ ES UN GAP (FVG) DE 3 VELAS                                   |
 //|  En una caída fuerte, la vela 1 y la vela 3 no llegan a tocarse: |
 //|  queda un hueco de precio que la vela 2 atravesó sin pausa.      |
 //|                                                                  |
 //|   Gap BAJISTA (para VENTA):                                      |
-//|     vela 1 (más antigua):   |   <- su LOW es el borde superior   |
-//|                             ▓                                    |
-//|     vela 2 (desplazamiento):▓▓▓                                  |
-//|                               ▓    ░░ hueco = Gap                |
-//|     vela 3 (más reciente):    |  <- su HIGH es el borde inferior |
-//|   Existe si:  low(vela 1) > high(vela 3)                         |
+//|     borde SUPERIOR = LOW de la vela 1 (la más antigua)  -> SL    |
+//|     borde INFERIOR = HIGH de la vela 3 (la más reciente) -> ENTRADA|
+//|     Existe si:  low(vela 1) > high(vela 3)                       |
+//|     Tras la caída el precio queda por DEBAJO del Gap; al volver  |
+//|     a subir toca primero el borde inferior: ahí se vende.        |
 //|                                                                  |
 //|   Gap ALCISTA (para COMPRA): al revés.                           |
-//|   Existe si:  high(vela 1) < low(vela 3)                         |
+//|     Existe si:  high(vela 1) < low(vela 3)                       |
+//|     Entrada en el borde SUPERIOR, Stop Loss en el INFERIOR.      |
 //|                                                                  |
 //| QUÉ GAP SE ELIGE                                                 |
-//|  El más reciente que cumpla:                                     |
+//|  El PRIMERO (el más antiguo) que cumpla:                         |
 //|   1. Va en la dirección de la entrada.                           |
 //|   2. Se formó desde la vela de rechazo de M5 en adelante.        |
-//|   3. Mide al menos el tamaño mínimo configurado.                 |
-//|   4. El precio todavía NO volvió a su mitad (no está mitigado).  |
+//|   3. Mide al menos el tamaño mínimo configurado (0 = cualquiera).|
+//|   4. El precio todavía NO volvió a tocar su borde de entrada.    |
 //+------------------------------------------------------------------+
 
 //====================================================================
@@ -58,9 +59,9 @@ private:
    datetime          m_aperturaVela1;       // Vela 1 del Gap (la más antigua)
    datetime          m_aperturaVela3;       // Vela 3 del Gap (la más reciente)
    string            m_nombreRectangulo;
-   string            m_nombreMitad;
+   string            m_nombreLineaEntrada;
 
-   void              Dibujar(const color colorObjetos,const bool prolongarMitad);
+   void              Dibujar(const color colorObjetos,const bool prolongarEntrada);
 
 public:
                      CGapM1();
@@ -77,8 +78,13 @@ public:
    bool              Encontrado() const     { return m_encontrado; }
    double            PrecioSuperior() const { return m_precioSuperior; }
    double            PrecioInferior() const { return m_precioInferior; }
-   double            PrecioMitad() const    { return (m_precioSuperior + m_precioInferior) / 2.0; }
    double            Tamano() const         { return m_precioSuperior - m_precioInferior; }
+   //--- Borde por donde el precio vuelve a entrar al Gap: venta = inferior, compra = superior
+   double            PrecioBordeEntrada() const
+     { return (m_direccion == DIR_VENTA) ? m_precioInferior : m_precioSuperior; }
+   //--- Borde opuesto: venta = superior, compra = inferior
+   double            PrecioBordeOpuesto() const
+     { return (m_direccion == DIR_VENTA) ? m_precioSuperior : m_precioInferior; }
   };
 
 //====================================================================
@@ -87,7 +93,7 @@ public:
 CGapM1::CGapM1() : m_simbolo(""),
                    m_temporalidad(PERIOD_M1),
                    m_tamanoMinimo(0.0),
-                   m_colorGap(clrSkyBlue),
+                   m_colorGap(clrLightSkyBlue),
                    m_colorDescartado(clrDarkGray),
                    m_encontrado(false),
                    m_direccion(DIR_NINGUNA),
@@ -96,7 +102,7 @@ CGapM1::CGapM1() : m_simbolo(""),
                    m_aperturaVela1(0),
                    m_aperturaVela3(0),
                    m_nombreRectangulo(""),
-                   m_nombreMitad("")
+                   m_nombreLineaEntrada("")
   {
   }
 
@@ -117,14 +123,14 @@ void CGapM1::Configurar(const string simbolo,const ENUM_TIMEFRAMES temporalidad,
 //+------------------------------------------------------------------+
 void CGapM1::Reiniciar()
   {
-   m_encontrado       = false;
-   m_direccion        = DIR_NINGUNA;
-   m_precioSuperior   = 0.0;
-   m_precioInferior   = 0.0;
-   m_aperturaVela1    = 0;
-   m_aperturaVela3    = 0;
-   m_nombreRectangulo = "";
-   m_nombreMitad      = "";
+   m_encontrado         = false;
+   m_direccion          = DIR_NINGUNA;
+   m_precioSuperior     = 0.0;
+   m_precioInferior     = 0.0;
+   m_aperturaVela1      = 0;
+   m_aperturaVela3      = 0;
+   m_nombreRectangulo   = "";
+   m_nombreLineaEntrada = "";
   }
 
 //====================================================================
@@ -132,7 +138,7 @@ void CGapM1::Reiniciar()
 //====================================================================
 
 //+------------------------------------------------------------------+
-//| Busca el Gap válido más reciente formado desde "formadoDesde".   |
+//| Busca el PRIMER Gap válido formado desde "formadoDesde".         |
 //| Devuelve true si lo encontró (y lo dibuja).                      |
 //+------------------------------------------------------------------+
 bool CGapM1::Buscar(const ENUM_DIRECCION direccion,const datetime formadoDesde,const string nombreBaseObjetos)
@@ -155,18 +161,19 @@ bool CGapM1::Buscar(const ENUM_DIRECCION direccion,const datetime formadoDesde,c
    const bool esVenta = (direccion == DIR_VENTA);
 
 //--- BÚSQUEDA ---------------------------------------------------------
-//--- desplazamientoVela3 es la vela MÁS RECIENTE del trío.
-//--- Empieza en 1 (última vela cerrada) y va hacia atrás.
-//--- La vela 2 está en +1 y la vela 1 (la más antigua) en +2.
-   for(int desplazamientoVela3 = 1; desplazamientoVela3 + 2 < velasCopiadas; desplazamientoVela3++)
+//--- desplazamientoVela3 es la vela MÁS RECIENTE del trío; la vela 2
+//--- está en +1 y la vela 1 (la más antigua) en +2.
+//--- Como queremos el PRIMER Gap, se recorre desde el trío más antiguo
+//--- posible hacia el más reciente (desplazamientos de mayor a menor).
+//--- La vela 3 debe estar cerrada, así que el mínimo es 1.
+   for(int desplazamientoVela3 = velasCopiadas - 3; desplazamientoVela3 >= 1; desplazamientoVela3--)
      {
       const int desplazamientoVela1 = desplazamientoVela3 + 2;
 
       //--- CONTROL 2: el Gap debe haberse formado desde la vela de rechazo.
-      //--- Como vamos hacia atrás, si este ya es anterior, los siguientes
-      //--- también lo serán: "break" termina la búsqueda.
+      //--- Los primeros tríos del recorrido pueden ser anteriores: se saltan.
       if(velas[desplazamientoVela1].time < formadoDesde)
-         break;
+         continue;
 
       //--- CONTROL 1: ¿hay hueco entre la vela 1 y la vela 3?
       double precioSuperior, precioInferior;
@@ -187,30 +194,32 @@ bool CGapM1::Buscar(const ENUM_DIRECCION direccion,const datetime formadoDesde,c
       if(precioSuperior - precioInferior < m_tamanoMinimo)
          continue;
 
-      //--- CONTROL 4: no mitigado. Ninguna vela posterior a la vela 3
-      //--- (incluida la vela 0 en formación) llegó a la mitad del Gap.
-      const double precioMitad = (precioSuperior + precioInferior) / 2.0;
-      bool mitigado = false;
+      //--- CONTROL 4: el precio todavía no volvió al borde de entrada.
+      //--- Se revisan las velas posteriores a la vela 3, incluida la
+      //--- vela 0 en formación. En venta, el borde de entrada es el inferior.
+      const double precioBordeEntrada = esVenta ? precioInferior : precioSuperior;
+      bool yaTocado = false;
       for(int posterior = desplazamientoVela3 - 1; posterior >= 0; posterior--)
         {
-         if((esVenta && velas[posterior].high >= precioMitad) || (!esVenta && velas[posterior].low <= precioMitad))
+         if((esVenta && velas[posterior].high >= precioBordeEntrada) ||
+            (!esVenta && velas[posterior].low <= precioBordeEntrada))
            {
-            mitigado = true;
+            yaTocado = true;
             break;
            }
         }
-      if(mitigado)
+      if(yaTocado)
          continue;
 
       //--- CAMBIO DE ESTADO: Gap encontrado
-      m_encontrado       = true;
-      m_direccion        = direccion;
-      m_precioSuperior   = precioSuperior;
-      m_precioInferior   = precioInferior;
-      m_aperturaVela1    = velas[desplazamientoVela1].time;
-      m_aperturaVela3    = velas[desplazamientoVela3].time;
-      m_nombreRectangulo = nombreBaseObjetos + "_R";
-      m_nombreMitad      = nombreBaseObjetos + "_M";
+      m_encontrado         = true;
+      m_direccion          = direccion;
+      m_precioSuperior     = precioSuperior;
+      m_precioInferior     = precioInferior;
+      m_aperturaVela1      = velas[desplazamientoVela1].time;
+      m_aperturaVela3      = velas[desplazamientoVela3].time;
+      m_nombreRectangulo   = nombreBaseObjetos + "_R";
+      m_nombreLineaEntrada = nombreBaseObjetos + "_E";
       Dibujar(m_colorGap,true);
       return(true);
      }
@@ -248,14 +257,14 @@ void CGapM1::Cerrar()
 //====================================================================
 
 //+------------------------------------------------------------------+
-//| Rectángulo del Gap + línea punteada en su mitad (la entrada).    |
+//| Rectángulo del Gap + línea punteada en el borde de entrada.      |
 //| OBJ_RECTANGLE se define con 2 esquinas: (tiempo1, precio1) y     |
 //| (tiempo2, precio2).                                              |
 //+------------------------------------------------------------------+
-void CGapM1::Dibujar(const color colorObjetos,const bool prolongarMitad)
+void CGapM1::Dibujar(const color colorObjetos,const bool prolongarEntrada)
   {
-   const datetime finRectangulo = m_aperturaVela3 + PeriodSeconds(m_temporalidad);
-   const double   precioMitad   = PrecioMitad();
+   const datetime finRectangulo      = m_aperturaVela3 + PeriodSeconds(m_temporalidad);
+   const double   precioBordeEntrada = PrecioBordeEntrada();
 
 //--- RECTÁNGULO ----------------------------------------------------------
    if(ObjectFind(0,m_nombreRectangulo) < 0)
@@ -268,23 +277,23 @@ void CGapM1::Dibujar(const color colorObjetos,const bool prolongarMitad)
    ObjectSetInteger(0,m_nombreRectangulo,OBJPROP_HIDDEN,true);
    const int digitosSimbolo = (int)SymbolInfoInteger(m_simbolo,SYMBOL_DIGITS);
    ObjectSetString(0,m_nombreRectangulo,OBJPROP_TOOLTIP,
-                   StringFormat("Gap %s - %s | mitad %s",
+                   StringFormat("Gap %s - %s | entrada %s",
                                 DoubleToString(m_precioInferior,digitosSimbolo),
                                 DoubleToString(m_precioSuperior,digitosSimbolo),
-                                DoubleToString(precioMitad,digitosSimbolo)));
+                                DoubleToString(precioBordeEntrada,digitosSimbolo)));
 
-//--- LÍNEA DE LA MITAD ----------------------------------------------------
-   const datetime finMitad = prolongarMitad ? finRectangulo : TimeCurrent();
-   if(ObjectFind(0,m_nombreMitad) < 0)
-      ObjectCreate(0,m_nombreMitad,OBJ_TREND,0,m_aperturaVela1,precioMitad,finMitad,precioMitad);
+//--- LÍNEA DEL BORDE DE ENTRADA -------------------------------------------
+   const datetime finLinea = prolongarEntrada ? finRectangulo : TimeCurrent();
+   if(ObjectFind(0,m_nombreLineaEntrada) < 0)
+      ObjectCreate(0,m_nombreLineaEntrada,OBJ_TREND,0,m_aperturaVela1,precioBordeEntrada,finLinea,precioBordeEntrada);
    else
-      ObjectMove(0,m_nombreMitad,1,finMitad,precioMitad);
-   ObjectSetInteger(0,m_nombreMitad,OBJPROP_COLOR,colorObjetos);
-   ObjectSetInteger(0,m_nombreMitad,OBJPROP_STYLE,STYLE_DOT);
-   ObjectSetInteger(0,m_nombreMitad,OBJPROP_WIDTH,1);
-   ObjectSetInteger(0,m_nombreMitad,OBJPROP_RAY_RIGHT,prolongarMitad);
-   ObjectSetInteger(0,m_nombreMitad,OBJPROP_SELECTABLE,false);
-   ObjectSetInteger(0,m_nombreMitad,OBJPROP_HIDDEN,true);
+      ObjectMove(0,m_nombreLineaEntrada,1,finLinea,precioBordeEntrada);
+   ObjectSetInteger(0,m_nombreLineaEntrada,OBJPROP_COLOR,colorObjetos);
+   ObjectSetInteger(0,m_nombreLineaEntrada,OBJPROP_STYLE,STYLE_DOT);
+   ObjectSetInteger(0,m_nombreLineaEntrada,OBJPROP_WIDTH,1);
+   ObjectSetInteger(0,m_nombreLineaEntrada,OBJPROP_RAY_RIGHT,prolongarEntrada);
+   ObjectSetInteger(0,m_nombreLineaEntrada,OBJPROP_SELECTABLE,false);
+   ObjectSetInteger(0,m_nombreLineaEntrada,OBJPROP_HIDDEN,true);
   }
 
 #endif // ACCEL_GAP_MQH

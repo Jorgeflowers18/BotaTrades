@@ -62,17 +62,20 @@ Si no hay ninguno al activarse el rechazo, se vuelve a buscar en cada vela nueva
 Con la línea de estructura marcada, en cada vela nueva de M1:
 
 1. **Ruptura de la estructura:** una vela de M1 **cierra** más allá de la línea. En venta, por debajo.
-2. **Gap (FVG) de 3 velas:** se busca el más reciente en la dirección de la entrada, que cumpla estas condiciones:
+2. **Gap (FVG) de 3 velas:** se usa el **primero** que se forme en la dirección de la entrada y que cumpla estas condiciones:
    - se formó desde la vela de rechazo de M5;
-   - mide al menos el tamaño mínimo;
-   - el precio todavía no volvió a su mitad.
+   - mide al menos el tamaño mínimo (0 por defecto = cualquiera);
+   - el precio todavía no volvió a tocar su borde de entrada.
+
+   El Gap puede formarse antes o después del cierre por debajo de la estructura: en cuanto existen los dos, se coloca la orden.
 
    En venta, el Gap existe si el low de la vela 1 es mayor que el high de la vela 3.
-3. **Orden límite en la mitad del Gap** (SELL LIMIT en venta, BUY LIMIT en compra):
-   - **Stop Loss:** en el extremo de la barrida (por defecto) o en el borde exterior del Gap, más un margen opcional.
-   - **Take Profit:** riesgo × ratio (2 por defecto, es decir 1:2).
+3. **Orden límite en el borde del Gap:**
+   - **Entrada:** SELL LIMIT en el borde **inferior** del Gap (en compra, BUY LIMIT en el superior). Se activa cuando el precio vuelve a tocarlo.
+   - **Stop Loss:** en el borde **opuesto** del Gap (en venta, el superior), más un margen opcional. El riesgo es el tamaño del Gap.
+   - **Take Profit:** el doble del riesgo (relación 1:2).
 
-La orden se **borra** si el setup se cancela antes de ejecutarse. Eso pasa si el precio toca otra línea de H1, si se rompe otra línea, si una vela de M5 cierra por fuera de la línea de H1 o si la orden expira (opcional). Cuando el precio llega a la mitad del Gap, la entrada se activa y el setup termina: **una entrada por setup**. Mientras haya una posición abierta del EA no se colocan nuevas órdenes.
+La orden **caduca** (se anula) si el precio **toca otra línea de H1** o si pasan **5 horas** sin activarse. El motivo de la anulación se escribe en la pestaña *Expertos* del terminal, por ejemplo: `Accel: ORDEN #12345 ANULADA - motivo: caducada: pasaron 5.0 horas sin activarse`. Cuando el precio llega a la mitad del Gap, la entrada se activa y el setup termina: **una entrada por setup**. Mientras haya una posición abierta del EA no se colocan nuevas órdenes.
 
 Las líneas que se rompieron en el pasado, antes de cargar el EA, se dibujan como rotas pero no generan permiso. El estado actual se muestra arriba a la izquierda de la gráfica, y los eventos se registran en la pestaña *Expertos*.
 
@@ -83,7 +86,7 @@ Las líneas que se rompieron en el pasado, antes de cargar el EA, se dibujan com
 | Línea dorada gruesa + línea dorada discontinua | Setup activo: línea rota y permiso en curso |
 | Flecha dorada sobre la línea | Vela de rechazo (gris si falló) |
 | Línea morada "Estructura M1" | Piso o techo del tridente en M1 (gris si se descartó) |
-| Rectángulo azul claro + línea punteada | Gap y su mitad (gris si se descartó) |
+| Rectángulo azul claro + línea punteada | Gap y su borde de entrada (gris si se descartó) |
 | Líneas naranja / roja / verde | Entrada, Stop Loss y Take Profit de la orden |
 | Lo mismo en gris + texto con el motivo | Setup cancelado |
 
@@ -125,10 +128,10 @@ MQL5/
 | Velas a la izquierda / derecha del tridente | 1 / 1 | Tridente de 3 velas |
 | Velas de búsqueda del tridente | 30 | Cuántas velas hacia atrás se buscan |
 | Tamaño mínimo del Gap | 0 | En precio |
-| Modo del Stop Loss | Extremo de la barrida | O borde exterior del Gap |
+| Modo del Stop Loss | Borde opuesto del Gap | O extremo de la barrida |
 | Margen del Stop Loss | 0 | Distancia extra, en precio |
 | Ratio de beneficio | 2 | TP = riesgo × ratio |
-| Expiración de la orden | 0 (nunca) | En velas de M1 |
+| Caducidad de la orden | 5 horas | 0 = nunca |
 | Enviar órdenes | Sí | No = modo simulado (solo dibuja) |
 | Lote fijo | 0.10 | Provisional, hasta la gestión de riesgo |
 | Número mágico | 260001 | Identifica las órdenes del EA |

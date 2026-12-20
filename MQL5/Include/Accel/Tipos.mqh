@@ -50,7 +50,7 @@ enum ENUM_DIRECCION
 enum ENUM_MODO_STOP_LOSS
   {
    SL_EXTREMO_BARRIDA = 0,  // Extremo de la barrida (más allá de la línea de H1)
-   SL_BORDE_GAP       = 1   // Borde exterior del Gap
+   SL_BORDE_GAP       = 1   // Borde opuesto del Gap (venta: superior)
   };
 
 //====================================================================

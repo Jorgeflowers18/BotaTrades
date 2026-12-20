@@ -3,8 +3,9 @@
 //|                    Estrategia Accel - Orden de entrada pendiente |
 //+------------------------------------------------------------------+
 //| QUÉ HACE ESTE ARCHIVO                                            |
-//|  Coloca la orden LÍMITE en la mitad del Gap con su Stop Loss y   |
-//|  Take Profit, la vigila y la borra si el setup se cancela.       |
+//|  Coloca la orden LÍMITE en el borde del Gap con su Stop Loss y   |
+//|  Take Profit, la vigila y la anula si el setup se cancela,       |
+//|  mostrando el motivo en la pestaña "Expertos" del terminal.      |
 //|                                                                  |
 //| ÓRDENES LÍMITE                                                   |
 //|  Una orden límite se ejecuta cuando el precio VUELVE a un nivel  |
@@ -12,7 +13,7 @@
 //|   - SELL LIMIT: por ENCIMA del precio actual (vendemos más caro).|
 //|   - BUY LIMIT:  por DEBAJO del precio actual (compramos barato). |
 //|  Es justo lo que queremos: tras romper la estructura, el precio  |
-//|  está lejos del Gap y la orden espera a que regrese a su mitad.  |
+//|  está lejos del Gap y la orden espera a que regrese a su borde.  |
 //|                                                                  |
 //| MODO SIMULADO                                                    |
 //|  Con "enviar órdenes" desactivado no se envía nada al broker:    |
@@ -95,7 +96,7 @@ public:
    bool              Colocar(const ENUM_DIRECCION direccion,const double precioEntrada,
                              const double precioStopLoss,const string nombreBaseObjetos);
    ENUM_RESULTADO_ORDEN Revisar();
-   void              Cancelar();
+   void              Cancelar(const string motivo);
 
    //--- Consultas
    bool              Activa() const           { return m_activa; }
@@ -248,7 +249,7 @@ bool COrdenEntrada::Colocar(const ENUM_DIRECCION direccion,const double precioEn
    const double precioAsk = SymbolInfoDouble(m_simbolo,SYMBOL_ASK);
 
 //--- CONTROL: una orden límite debe estar "por delante" del precio actual.
-//--- Si el precio ya pasó la mitad del Gap, la orden límite no es válida.
+//--- Si el precio ya volvió al borde del Gap, la orden límite no es válida.
    if((esVenta && entrada <= precioBid) || (!esVenta && entrada >= precioAsk))
      {
       PrintFormat("Accel: orden no colocada, el precio ya alcanzó la entrada %s",
@@ -367,21 +368,28 @@ ENUM_RESULTADO_ORDEN COrdenEntrada::Revisar()
   }
 
 //+------------------------------------------------------------------+
-//| Borra la orden pendiente (si existe) y la deja dibujada en gris. |
+//| Anula la orden pendiente (si existe), escribe el motivo en el    |
+//| terminal y la deja dibujada en gris.                             |
 //+------------------------------------------------------------------+
-void COrdenEntrada::Cancelar()
+void COrdenEntrada::Cancelar(const string motivo)
   {
    if(!m_activa)
       return;
 
-//--- CONTROL: solo se borra si sigue pendiente en el broker
+//--- Identificador para el mensaje: el ticket en modo real
+   const string textoOrden = m_enviarOrdenes ? "#" + IntegerToString((long)m_ticket) : "(simulada)";
+
+//--- CONTROL: solo se borra del broker si sigue pendiente
    if(m_enviarOrdenes && OrderSelect(m_ticket))
      {
       if(!m_operador.OrderDelete(m_ticket))
-         PrintFormat("Accel: no se pudo borrar la orden #%I64u (código %u)",m_ticket,m_operador.ResultRetcode());
-      else
-         PrintFormat("Accel: orden #%I64u borrada",m_ticket);
+         PrintFormat("Accel: no se pudo borrar la orden %s (código %u: %s)",textoOrden,
+                     m_operador.ResultRetcode(),m_operador.ResultRetcodeDescription());
      }
+
+//--- MENSAJE EN EL TERMINAL: Print/PrintFormat escriben en la pestaña
+//--- "Expertos" (en el probador, en "Diario").
+   PrintFormat("Accel: ORDEN %s ANULADA - motivo: %s",textoOrden,motivo);
 
    m_activa = false;
    DibujarNiveles(false,true);

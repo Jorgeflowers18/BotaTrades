@@ -15,7 +15,7 @@
 //|   RECHAZO --(esa vela cierra por fuera)-----> ESPERANDO_RECHAZO  |
 //|   (dentro de RECHAZO se marca la línea de estructura en M1)      |
 //|   RECHAZO --(cierre tras la estructura + Gap)-> ORDEN_PENDIENTE  |
-//|   ORDEN_PENDIENTE --(precio llega a la mitad)-> ESPERANDO_RUPTURA|
+//|   ORDEN_PENDIENTE --(precio llega al borde)--> ESPERANDO_RUPTURA |
 //|   cualquiera --(cancelación)----------------> ESPERANDO_RUPTURA  |
 //|                                                                  |
 //| Fase 2: ruptura de una línea de liquidez => permiso de trading.  |
@@ -32,8 +32,9 @@
 //|  - Si el rechazo falla o se cancela el permiso, se descarta.     |
 //| Fase 5: Gap y entrada (ver Gap.mqh y Orden.mqh).                 |
 //|  - Una vela de M1 CIERRA más allá de la línea de estructura.     |
-//|  - Se busca un Gap en M1 en la dirección de la entrada.          |
-//|  - Con ambos, se coloca una orden límite en la mitad del Gap.    |
+//|  - Se busca el PRIMER Gap en M1 en la dirección de la entrada.   |
+//|  - Con ambos, se coloca una orden límite en el borde del Gap     |
+//|    (venta: borde inferior), SL en el borde opuesto, TP 1:2.      |
 //|  - La orden se borra si el setup se cancela antes de ejecutarse. |
 //|  - Al ejecutarse, el setup termina (una entrada por setup).      |
 //| El permiso se cancela si:                                        |
@@ -41,8 +42,7 @@
 //|  - el precio se aleja demasiado de la línea (ruptura real),      |
 //|  - el precio toca otra línea activa (reinicio),                  |
 //|  - se rompe otra línea (el setup pasa a la nueva),               |
-//|  - con orden pendiente: una vela de M5 cierra por fuera de la    |
-//|    línea de H1, o la orden expira.                               |
+//|  - con orden pendiente: pasan las horas de caducidad (5 h).      |
 //+------------------------------------------------------------------+
 
 //====================================================================
@@ -69,7 +69,7 @@ enum ENUM_ESTADO_SETUP
    SETUP_ESPERANDO_RUPTURA = 0,   // Sin permiso: esperando ruptura
    SETUP_ESPERANDO_RECHAZO = 1,   // Línea rota: esperando la vela de vuelta
    SETUP_RECHAZO           = 2,   // Vela de rechazo activa (en curso o confirmada)
-   SETUP_ORDEN_PENDIENTE   = 3    // Orden límite colocada en la mitad del Gap
+   SETUP_ORDEN_PENDIENTE   = 3    // Orden límite colocada en el borde del Gap
   };
 
 //--- ENUM_DIRECCION (compra / venta) está en Tipos.mqh
@@ -117,7 +117,7 @@ private:
    COrdenEntrada     m_orden;
    ENUM_MODO_STOP_LOSS m_modoStopLoss;
    double            m_margenStopLoss;             // Distancia extra más allá del SL base (precio)
-   int               m_velasExpiracionOrden;       // Velas de M1 sin ejecutarse (0 = sin límite)
+   double            m_horasCaducidadOrden;        // Horas sin ejecutarse antes de anularla (0 = sin límite)
 
    //--- Métodos internos
    //--- "CFractales &niveles": recibe el objeto por referencia (&), es
@@ -155,7 +155,7 @@ public:
                                           const color colorLinea);
    void              ConfigurarEntrada(const double tamanoMinimoGap,const color colorGap,
                                        const ENUM_MODO_STOP_LOSS modoStopLoss,const double margenStopLoss,
-                                       const double ratioBeneficio,const int velasExpiracionOrden,
+                                       const double ratioBeneficio,const double horasCaducidadOrden,
                                        const double loteFijo,const ulong numeroMagico,const bool enviarOrdenes,
                                        const color colorEntrada,const color colorStopLoss,
                                        const color colorTakeProfit);
@@ -203,7 +203,7 @@ CSetupAccel::CSetupAccel() : m_simbolo(""),
                              m_aperturaUltimaVelaM1(0),
                              m_modoStopLoss(SL_EXTREMO_BARRIDA),
                              m_margenStopLoss(0.0),
-                             m_velasExpiracionOrden(0)
+                             m_horasCaducidadOrden(0.0)
   {
 //--- ZeroMemory pone a cero todos los campos de un struct.
 //--- Los structs no se pueden inicializar en la lista de arriba.
@@ -245,14 +245,14 @@ void CSetupAccel::ConfigurarEstructura(const ENUM_TIMEFRAMES temporalidad,const 
 //+------------------------------------------------------------------+
 void CSetupAccel::ConfigurarEntrada(const double tamanoMinimoGap,const color colorGap,
                                     const ENUM_MODO_STOP_LOSS modoStopLoss,const double margenStopLoss,
-                                    const double ratioBeneficio,const int velasExpiracionOrden,
+                                    const double ratioBeneficio,const double horasCaducidadOrden,
                                     const double loteFijo,const ulong numeroMagico,const bool enviarOrdenes,
                                     const color colorEntrada,const color colorStopLoss,
                                     const color colorTakeProfit)
   {
    m_modoStopLoss         = modoStopLoss;
    m_margenStopLoss       = MathMax(margenStopLoss,0.0);
-   m_velasExpiracionOrden = MathMax(velasExpiracionOrden,0);
+   m_horasCaducidadOrden  = MathMax(horasCaducidadOrden,0.0);
    m_gap.Configurar(m_simbolo,m_estructura.Temporalidad(),tamanoMinimoGap,colorGap,m_colorCancelado);
    m_orden.Configurar(m_simbolo,numeroMagico,loteFijo,ratioBeneficio,enviarOrdenes,
                       colorEntrada,colorStopLoss,colorTakeProfit,m_colorCancelado);
@@ -340,7 +340,7 @@ bool CSetupAccel::Procesar(CFractales &niveles)
       if(tocaOtraLinea)
         {
          const int digitosSimbolo = (int)SymbolInfoInteger(m_simbolo,SYMBOL_DIGITS);
-         CancelarPermiso(StringFormat("reinicio: tocó otra línea (%s)",
+         CancelarPermiso(StringFormat("reinicio: tocó otra línea de H1 (%s)",
                                       DoubleToString(otroNivel.precio,digitosSimbolo)));
          return(true);
         }
@@ -431,16 +431,6 @@ bool CSetupAccel::RevisarVelaCerrada()
             ActualizarTexto("",m_colorActivo);
             hayCambios = true;
            }
-     }
-
-//--- CONTROL: con la orden ya colocada, si una vela de M5 cierra por fuera
-//--- de la línea de H1, la barrida dejó de ser válida: se borra la orden.
-   if(m_estado == SETUP_ORDEN_PENDIENTE && cerroPorFuera)
-     {
-      CancelarPermiso(StringFormat("una vela de %s cerró por %s de la línea con la orden pendiente",
-                                   NombreTemporalidad(m_temporalidadRechazo),
-                                   m_direccion == DIR_VENTA ? "encima" : "debajo"));
-      return(true);
      }
 
 //--- CONTROL: ventana agotada sin rechazo.
@@ -693,7 +683,7 @@ void CSetupAccel::TerminarSetup(const string motivo,const bool conExito)
      }
    else
      {
-      m_orden.Cancelar();   // Borra la orden pendiente del broker si existe
+      m_orden.Cancelar(motivo);   // Anula la orden pendiente (si existe) y escribe el motivo
       m_estructura.Descartar();
       m_gap.Descartar();
      }
@@ -714,7 +704,7 @@ void CSetupAccel::TerminarSetup(const string motivo,const bool conExito)
 //| activo y la estructura marcada.                                  |
 //|  1) ¿La vela que cerró rompió la estructura? (cierre más allá)   |
 //|  2) Con la estructura rota, ¿hay Gap?                            |
-//|  3) Con ambos, se coloca la orden en la mitad del Gap.           |
+//|  3) Con ambos, se coloca la orden en el borde del Gap.           |
 //| Devuelve true si hubo cambios en el dibujo.                      |
 //+------------------------------------------------------------------+
 bool CSetupAccel::ProcesarEntradaM1()
@@ -753,7 +743,9 @@ bool CSetupAccel::ProcesarEntradaM1()
      }
 
 //--- 2) GAP --------------------------------------------------------------
-//--- Solo cuentan los Gaps formados desde la vela de rechazo de M5.
+//--- Se usa el PRIMER Gap formado desde la vela de rechazo de M5.
+//--- El orden no importa: si el Gap se formó antes del cierre por debajo
+//--- de la estructura, aquí se encuentra igual (si sigue sin tocarse).
    if(!m_gap.Encontrado())
      {
       const string nombreBase = NombreObjeto("GAP" + IntegerToString(m_intentosRechazo));
@@ -763,16 +755,16 @@ bool CSetupAccel::ProcesarEntradaM1()
             return(true);
          return(false);   // Sin Gap todavía: se reintenta en la próxima vela de M1
         }
-      PrintFormat("Accel: GAP encontrado %s - %s (mitad %s)",
+      PrintFormat("Accel: GAP encontrado %s - %s (entrada en %s)",
                   DoubleToString(m_gap.PrecioInferior(),digitosSimbolo),
                   DoubleToString(m_gap.PrecioSuperior(),digitosSimbolo),
-                  DoubleToString(m_gap.PrecioMitad(),digitosSimbolo));
+                  DoubleToString(m_gap.PrecioBordeEntrada(),digitosSimbolo));
      }
 
 //--- 3) ORDEN --------------------------------------------------------------
    if(!ColocarOrden())
      {
-      //--- No se pudo colocar (p. ej. el precio ya pasó la mitad): se descarta
+      //--- No se pudo colocar (p. ej. el precio ya volvió al borde): se descarta
       //--- este Gap para buscar otro en la próxima vela.
       m_gap.Descartar();
      }
@@ -792,12 +784,12 @@ bool CSetupAccel::ColocarOrden()
    double precioStopLoss;
    if(m_modoStopLoss == SL_EXTREMO_BARRIDA)
       precioStopLoss = esVenta ? m_precioExtremo + m_margenStopLoss : m_precioExtremo - m_margenStopLoss;
-   else
-      precioStopLoss = esVenta ? m_gap.PrecioSuperior() + m_margenStopLoss
-                               : m_gap.PrecioInferior() - m_margenStopLoss;
+   else   // SL_BORDE_GAP: el borde opuesto al de entrada
+      precioStopLoss = esVenta ? m_gap.PrecioBordeOpuesto() + m_margenStopLoss
+                               : m_gap.PrecioBordeOpuesto() - m_margenStopLoss;
 
    const string nombreBase = NombreObjeto("ORD" + IntegerToString(m_intentosRechazo));
-   if(!m_orden.Colocar(m_direccion,m_gap.PrecioMitad(),precioStopLoss,nombreBase))
+   if(!m_orden.Colocar(m_direccion,m_gap.PrecioBordeEntrada(),precioStopLoss,nombreBase))
       return(false);
 
 //--- CAMBIO DE ESTADO: orden colocada
@@ -826,15 +818,15 @@ bool CSetupAccel::RevisarOrden()
       return(true);
      }
 
-//--- CONTROL: expiración (en velas de M1 desde que se colocó)
-   if(m_velasExpiracionOrden > 0)
+//--- CONTROL: caducidad por tiempo desde que se colocó la orden.
+//--- Restar dos datetime da los segundos entre ellos; 3600 s = 1 hora.
+   if(m_horasCaducidadOrden > 0.0)
      {
-      const ENUM_TIMEFRAMES temporalidadM1 = m_estructura.Temporalidad();
-      const int velasTranscurridas = Bars(m_simbolo,temporalidadM1,m_orden.TiempoColocacion(),TimeCurrent()) - 1;
-      if(velasTranscurridas >= m_velasExpiracionOrden)
+      const long segundosTranscurridos = (long)(TimeCurrent() - m_orden.TiempoColocacion());
+      const long segundosCaducidad     = (long)(m_horasCaducidadOrden * 3600.0);
+      if(segundosTranscurridos >= segundosCaducidad)
         {
-         CancelarPermiso(StringFormat("orden expirada tras %d velas de %s",m_velasExpiracionOrden,
-                                      NombreTemporalidad(temporalidadM1)));
+         CancelarPermiso(StringFormat("caducada: pasaron %.1f horas sin activarse",m_horasCaducidadOrden));
          return(true);
         }
      }
@@ -928,7 +920,7 @@ string CSetupAccel::TextoEtapa() const
       case SETUP_ORDEN_PENDIENTE:
         {
          const int digitosSimbolo = (int)SymbolInfoInteger(m_simbolo,SYMBOL_DIGITS);
-         return(StringFormat("%s en %s (mitad del gap) | SL %s | TP %s",
+         return(StringFormat("%s en %s (borde del gap) | SL %s | TP %s",
                              m_direccion == DIR_VENTA ? "SELL LIMIT" : "BUY LIMIT",
                              DoubleToString(m_orden.PrecioEntrada(),digitosSimbolo),
                              DoubleToString(m_orden.PrecioStopLoss(),digitosSimbolo),
@@ -964,7 +956,7 @@ void CSetupAccel::Limpiar()
   {
 //--- Si se quita el EA con una orden pendiente, se borra del broker:
 //--- el estado del setup se pierde y nadie la vigilaría.
-   m_orden.Cancelar();
+   m_orden.Cancelar("se quitó el EA de la gráfica");
    ObjectsDeleteAll(0,m_prefijoObjetos);
    m_estructura.Reiniciar();
    m_gap.Reiniciar();

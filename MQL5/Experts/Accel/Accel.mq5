@@ -6,7 +6,7 @@
 //| Fase 2: ruptura de una línea => permiso de trading.              |
 //| Fase 3: rechazo en M5 (vela que vuelve por dentro de la línea).  |
 //| Fase 4: línea de estructura (tridente) en M1.                    |
-//| Fase 5: Gap en M1 y orden límite en su mitad.                    |
+//| Fase 5: Gap en M1 y orden límite en su borde.                    |
 //| El lote es FIJO de forma provisional (falta la gestión de riesgo).|
 //|                                                                  |
 //| CÓMO ESTÁ ORGANIZADO                                             |
@@ -82,10 +82,10 @@ input int               InpVelasBusquedaEstructura  = 30;          // Velas haci
 
 input group "Gap y entrada"
 input double              InpTamanoMinimoGap      = 0.0;                // Tamaño mínimo del Gap (precio)
-input ENUM_MODO_STOP_LOSS InpModoStopLoss         = SL_EXTREMO_BARRIDA; // Dónde va el Stop Loss
+input ENUM_MODO_STOP_LOSS InpModoStopLoss         = SL_BORDE_GAP;       // Dónde va el Stop Loss
 input double              InpMargenStopLoss       = 0.0;                // Margen extra del Stop Loss (precio)
 input double              InpRatioBeneficio       = 2.0;                // Take Profit = riesgo x ratio (2 = 1:2)
-input int                 InpVelasExpiracionOrden = 0;                  // Velas de M1 para que expire la orden (0 = nunca)
+input double              InpHorasCaducidadOrden  = 5.0;                // Horas para que caduque la orden (0 = nunca)
 
 input group "Ejecución"
 input bool                InpEnviarOrdenes        = true;               // Enviar órdenes al broker (false = simulado)
@@ -200,9 +200,9 @@ int OnInit()
       return(INIT_PARAMETERS_INCORRECT);
      }
 
-   if(InpTamanoMinimoGap < 0.0 || InpMargenStopLoss < 0.0 || InpVelasExpiracionOrden < 0)
+   if(InpTamanoMinimoGap < 0.0 || InpMargenStopLoss < 0.0 || InpHorasCaducidadOrden < 0.0)
      {
-      Print("Accel: el tamaño del Gap, el margen del SL y la expiración no pueden ser negativos");
+      Print("Accel: el tamaño del Gap, el margen del SL y la caducidad no pueden ser negativos");
       return(INIT_PARAMETERS_INCORRECT);
      }
 
@@ -226,7 +226,7 @@ int OnInit()
                                 InpVelasDerechaEstructura,InpVelasBusquedaEstructura,InpColorEstructura);
 //--- Y esta DESPUÉS de ConfigurarEstructura: el Gap usa su temporalidad (M1).
    g_setup.ConfigurarEntrada(InpTamanoMinimoGap,InpColorGap,InpModoStopLoss,InpMargenStopLoss,
-                             InpRatioBeneficio,InpVelasExpiracionOrden,InpLoteFijo,InpNumeroMagico,
+                             InpRatioBeneficio,InpHorasCaducidadOrden,InpLoteFijo,InpNumeroMagico,
                              InpEnviarOrdenes,InpColorEntrada,InpColorStopLoss,InpColorTakeProfit);
 
 //--- TEMPORIZADOR ------------------------------------------------------
