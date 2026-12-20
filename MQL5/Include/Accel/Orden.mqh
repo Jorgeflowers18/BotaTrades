@@ -19,8 +19,9 @@
 //|  Con "enviar órdenes" desactivado no se envía nada al broker:    |
 //|  solo se dibuja la orden y se detecta cuándo el precio llega.    |
 //|                                                                  |
-//| IMPORTANTE: el lote es FIJO de forma provisional. Se sustituirá  |
-//| por el cálculo de la gestión de riesgo en la siguiente fase.     |
+//| EL LOTE                                                          |
+//|  Lo calcula CGestorRiesgo (Riesgo.mqh) con la entrada y el SL ya |
+//|  ajustados al broker: lote fijo o porcentaje de la cuenta.       |
 //+------------------------------------------------------------------+
 
 //====================================================================
@@ -30,6 +31,7 @@
 #define ACCEL_ORDEN_MQH
 
 #include "Tipos.mqh"
+#include "Riesgo.mqh"   // CGestorRiesgo: calcula el lote
 
 //--- CTrade es la clase de la librería estándar de MQL5 para operar.
 //--- Envuelve la función de bajo nivel OrderSend y su struct
@@ -60,7 +62,6 @@ private:
    //--- Configuración
    string            m_simbolo;
    ulong             m_numeroMagico;        // Identifica las órdenes de este EA
-   double            m_loteFijo;
    double            m_ratioBeneficio;      // TP = riesgo x ratio (2.0 = 1:2)
    bool              m_enviarOrdenes;       // false = modo simulado
    color             m_colorEntrada;
@@ -79,7 +80,6 @@ private:
    string            m_nombreBase;
 
    double            NormalizarPrecio(const double precio) const;
-   double            NormalizarLote(const double lote) const;
    bool              HayPosicionAbierta() const;
    void              DibujarNiveles(const bool prolongar,const bool cancelada);
    void              DibujarLinea(const string sufijo,const double precio,const color colorLinea,
@@ -89,12 +89,13 @@ public:
                      COrdenEntrada();
                     ~COrdenEntrada() {}
 
-   void              Configurar(const string simbolo,const ulong numeroMagico,const double loteFijo,
+   void              Configurar(const string simbolo,const ulong numeroMagico,
                                 const double ratioBeneficio,const bool enviarOrdenes,
                                 const color colorEntrada,const color colorStopLoss,
                                 const color colorTakeProfit,const color colorCancelado);
    bool              Colocar(const ENUM_DIRECCION direccion,const double precioEntrada,
-                             const double precioStopLoss,const string nombreBaseObjetos);
+                             const double precioStopLoss,CGestorRiesgo &gestorRiesgo,
+                             const string nombreBaseObjetos);
    ENUM_RESULTADO_ORDEN Revisar();
    void              Cancelar(const string motivo);
 
@@ -111,7 +112,6 @@ public:
 //====================================================================
 COrdenEntrada::COrdenEntrada() : m_simbolo(""),
                                  m_numeroMagico(0),
-                                 m_loteFijo(0.1),
                                  m_ratioBeneficio(2.0),
                                  m_enviarOrdenes(true),
                                  m_colorEntrada(clrOrange),
@@ -130,14 +130,13 @@ COrdenEntrada::COrdenEntrada() : m_simbolo(""),
   }
 
 //+------------------------------------------------------------------+
-void COrdenEntrada::Configurar(const string simbolo,const ulong numeroMagico,const double loteFijo,
+void COrdenEntrada::Configurar(const string simbolo,const ulong numeroMagico,
                                const double ratioBeneficio,const bool enviarOrdenes,
                                const color colorEntrada,const color colorStopLoss,
                                const color colorTakeProfit,const color colorCancelado)
   {
    m_simbolo         = simbolo;
    m_numeroMagico    = numeroMagico;
-   m_loteFijo        = loteFijo;
    m_ratioBeneficio  = ratioBeneficio;
    m_enviarOrdenes   = enviarOrdenes;
    m_colorEntrada    = colorEntrada;
@@ -174,24 +173,6 @@ double COrdenEntrada::NormalizarPrecio(const double precio) const
   }
 
 //+------------------------------------------------------------------+
-//| El lote debe estar entre el mínimo y el máximo del símbolo y ser |
-//| múltiplo del "paso" de volumen (p. ej. 0.01).                    |
-//+------------------------------------------------------------------+
-double COrdenEntrada::NormalizarLote(const double lote) const
-  {
-   const double loteMinimo = SymbolInfoDouble(m_simbolo,SYMBOL_VOLUME_MIN);
-   const double loteMaximo = SymbolInfoDouble(m_simbolo,SYMBOL_VOLUME_MAX);
-   const double pasoLote   = SymbolInfoDouble(m_simbolo,SYMBOL_VOLUME_STEP);
-
-   double loteAjustado = lote;
-   if(pasoLote > 0.0)
-      loteAjustado = MathFloor(lote / pasoLote) * pasoLote;   // Hacia abajo: nunca más de lo pedido
-   loteAjustado = MathMax(loteAjustado,loteMinimo);
-   loteAjustado = MathMin(loteAjustado,loteMaximo);
-   return(NormalizeDouble(loteAjustado,8));
-  }
-
-//+------------------------------------------------------------------+
 //| ¿Ya hay una posición abierta de este EA en este símbolo?         |
 //| Recorre las posiciones abiertas de la cuenta.                    |
 //+------------------------------------------------------------------+
@@ -214,9 +195,12 @@ bool COrdenEntrada::HayPosicionAbierta() const
 
 //+------------------------------------------------------------------+
 //| Coloca la orden límite. Devuelve true si quedó colocada.         |
+//| "CGestorRiesgo &gestorRiesgo": el gestor del Setup, por          |
+//| referencia, para calcular el lote con los precios ya ajustados.  |
 //+------------------------------------------------------------------+
 bool COrdenEntrada::Colocar(const ENUM_DIRECCION direccion,const double precioEntrada,
-                            const double precioStopLoss,const string nombreBaseObjetos)
+                            const double precioStopLoss,CGestorRiesgo &gestorRiesgo,
+                            const string nombreBaseObjetos)
   {
 //--- CONTROL: solo una orden a la vez
    if(m_activa)
@@ -271,18 +255,23 @@ bool COrdenEntrada::Colocar(const ENUM_DIRECCION direccion,const double precioEn
       return(false);
      }
 
+//--- CONTROL: no abrir otra si ya hay una posición de este EA
+   if(m_enviarOrdenes && HayPosicionAbierta())
+     {
+      Print("Accel: orden no colocada, ya hay una posición abierta de este EA");
+      return(false);
+     }
+
+//--- GESTIÓN DE RIESGO: lote (también en modo simulado, para verlo) ----
+//--- Si el gestor devuelve false ya explicó el motivo en el terminal.
+   double lote = 0.0;
+   if(!gestorRiesgo.CalcularLote(direccion,entrada,stopLoss,lote))
+      return(false);
+
 //--- ENVÍO AL BROKER (solo en modo real) ------------------------------
    ulong ticket = 0;
    if(m_enviarOrdenes)
      {
-      //--- CONTROL: no abrir otra si ya hay una posición de este EA
-      if(HayPosicionAbierta())
-        {
-         Print("Accel: orden no colocada, ya hay una posición abierta de este EA");
-         return(false);
-        }
-
-      const double lote = NormalizarLote(m_loteFijo);
       //--- SellLimit / BuyLimit(volumen, precio, símbolo, SL, TP, tipo de vencimiento,
       //---                     fecha de vencimiento, comentario)
       //--- ORDER_TIME_GTC = "Good Till Cancelled": válida hasta que se cancele.
@@ -311,11 +300,13 @@ bool COrdenEntrada::Colocar(const ENUM_DIRECCION direccion,const double precioEn
    m_tiempoColocacion = TimeCurrent();
    m_nombreBase       = nombreBaseObjetos;
 
-   PrintFormat("Accel: %s %s colocada en %s | SL %s | TP %s%s",
+   PrintFormat("Accel: %s %s colocada en %s | SL %s | TP %s | lote %.2f | riesgo %.2f %s (%.2f %%)%s",
                esVenta ? "SELL LIMIT" : "BUY LIMIT",
                m_enviarOrdenes ? "#" + IntegerToString((long)ticket) : "(simulada)",
                DoubleToString(entrada,digitosSimbolo),DoubleToString(stopLoss,digitosSimbolo),
-               DoubleToString(takeProfit,digitosSimbolo),
+               DoubleToString(takeProfit,digitosSimbolo),lote,
+               gestorRiesgo.UltimoRiesgoDinero(),AccountInfoString(ACCOUNT_CURRENCY),
+               gestorRiesgo.UltimoRiesgoPorcentaje(),
                m_enviarOrdenes ? "" : " - no se envió al broker");
    DibujarNiveles(true,false);
    return(true);

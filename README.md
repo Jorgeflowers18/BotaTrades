@@ -2,9 +2,9 @@
 
 Expert Advisor para MetaTrader 5 que se desarrolla por fases.
 
-## Estado actual: Fase 5 — Gap y entrada
+## Estado actual: Fase 6 — gestión de riesgo
 
-El EA ya coloca órdenes, pero con un **lote fijo provisional**: la gestión de riesgo es la siguiente fase. Puedes desactivar el envío al broker con el parámetro "Enviar órdenes" (modo simulado).
+La estrategia está completa y coloca órdenes con gestión de riesgo. Puedes desactivar el envío al broker con el parámetro "Enviar órdenes" (modo simulado): se dibuja todo y se calcula el lote, pero no se envía nada.
 
 ### Fase 1: niveles de liquidez
 
@@ -77,6 +77,26 @@ Con la línea de estructura marcada, en cada vela nueva de M1:
 
 La orden **caduca** (se anula) si el precio **toca otra línea de H1** o si pasan **5 horas** sin activarse. El motivo de la anulación se escribe en la pestaña *Expertos* del terminal, por ejemplo: `Accel: ORDEN #12345 ANULADA - motivo: caducada: pasaron 5.0 horas sin activarse`. Cuando el precio llega a la mitad del Gap, la entrada se activa y el setup termina: **una entrada por setup**. Mientras haya una posición abierta del EA no se colocan nuevas órdenes.
 
+### Fase 6: gestión de riesgo
+
+Dos modos, a elegir en el parámetro "Modo de riesgo":
+
+| Modo | Qué es fijo | Qué cambia |
+|---|---|---|
+| **Lote fijo** | El lote | El dinero arriesgado, según la distancia al Stop Loss |
+| **Porcentaje de la cuenta** (por defecto, 1 %) | El dinero arriesgado | El lote: grande con un SL corto, pequeño con uno largo |
+
+En modo porcentaje: `lote = (cuenta × % / 100) / pérdida de 1 lote hasta el SL`. La pérdida por lote la calcula MetaTrader (`OrderCalcProfit`), así que sirve para cualquier broker y moneda. El porcentaje se calcula sobre el balance (por defecto) o la equity.
+
+Controles de seguridad:
+
+- El lote se redondea **hacia abajo**, para no arriesgar más de lo pedido.
+- Si incluso el **lote mínimo** del broker arriesga más que el porcentaje configurado, **no se opera**.
+- **Tope de lote propio** (1 por defecto): con Gaps muy pequeños el SL es corto y el lote calculado puede ser enorme. Con 0 solo se aplica el máximo del broker.
+- Si no hay **margen libre** suficiente, no se opera.
+
+Cada orden muestra en el terminal el lote y el riesgo real, por ejemplo: `SELL LIMIT #123 colocada en 21350.0 | SL 21362.0 | TP 21326.0 | lote 0.80 | riesgo 96.00 USD (0.96 %)`.
+
 Las líneas que se rompieron en el pasado, antes de cargar el EA, se dibujan como rotas pero no generan permiso. El estado actual se muestra arriba a la izquierda de la gráfica, y los eventos se registran en la pestaña *Expertos*.
 
 | Dibujo | Significado |
@@ -100,6 +120,7 @@ MQL5/
 ├── Include/Accel/EstructuraM1.mqh # Línea de estructura (tridente) en M1
 ├── Include/Accel/Gap.mqh          # Gap (FVG) en M1
 ├── Include/Accel/Orden.mqh        # Orden límite: colocar, vigilar y borrar
+├── Include/Accel/Riesgo.mqh       # Gestión de riesgo: cálculo del lote
 └── Include/Accel/Setup.mqh        # Máquina de estados de la estrategia (permiso de trading)
 ```
 
@@ -133,7 +154,11 @@ MQL5/
 | Ratio de beneficio | 2 | TP = riesgo × ratio |
 | Caducidad de la orden | 5 horas | 0 = nunca |
 | Enviar órdenes | Sí | No = modo simulado (solo dibuja) |
-| Lote fijo | 0.10 | Provisional, hasta la gestión de riesgo |
+| Modo de riesgo | Porcentaje | Lote fijo o porcentaje de la cuenta |
+| Riesgo por operación | 1 % | Solo en modo porcentaje |
+| Base del porcentaje | Balance | O equity |
+| Lote fijo | 0.10 | Solo en modo lote fijo |
+| Tope de lote propio | 1.0 | 0 = solo el máximo del broker |
 | Número mágico | 260001 | Identifica las órdenes del EA |
 | Colores / mostrar rotos | — | Solo visual |
 
@@ -144,4 +169,4 @@ MQL5/
 3. ~~Rechazo en M5~~
 4. ~~Línea de estructura (tridente) en M1~~
 5. ~~Gap (FVG) en M1 y orden de entrada~~
-6. Gestión de riesgo
+6. ~~Gestión de riesgo~~

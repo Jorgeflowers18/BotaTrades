@@ -115,6 +115,7 @@ private:
    //--- Gap y orden de entrada
    CGapM1            m_gap;
    COrdenEntrada     m_orden;
+   CGestorRiesgo     m_gestorRiesgo;               // Calcula el lote de cada orden
    ENUM_MODO_STOP_LOSS m_modoStopLoss;
    double            m_margenStopLoss;             // Distancia extra más allá del SL base (precio)
    double            m_horasCaducidadOrden;        // Horas sin ejecutarse antes de anularla (0 = sin límite)
@@ -156,9 +157,12 @@ public:
    void              ConfigurarEntrada(const double tamanoMinimoGap,const color colorGap,
                                        const ENUM_MODO_STOP_LOSS modoStopLoss,const double margenStopLoss,
                                        const double ratioBeneficio,const double horasCaducidadOrden,
-                                       const double loteFijo,const ulong numeroMagico,const bool enviarOrdenes,
+                                       const ulong numeroMagico,const bool enviarOrdenes,
                                        const color colorEntrada,const color colorStopLoss,
                                        const color colorTakeProfit);
+   void              ConfigurarRiesgo(const ENUM_MODO_RIESGO modo,const double loteFijo,
+                                      const double porcentajeRiesgo,const ENUM_BASE_RIESGO base,
+                                      const double loteMaximo);
    bool              Procesar(CFractales &niveles);
    void              Limpiar();
    string            TextoEstado() const;
@@ -246,7 +250,7 @@ void CSetupAccel::ConfigurarEstructura(const ENUM_TIMEFRAMES temporalidad,const 
 void CSetupAccel::ConfigurarEntrada(const double tamanoMinimoGap,const color colorGap,
                                     const ENUM_MODO_STOP_LOSS modoStopLoss,const double margenStopLoss,
                                     const double ratioBeneficio,const double horasCaducidadOrden,
-                                    const double loteFijo,const ulong numeroMagico,const bool enviarOrdenes,
+                                    const ulong numeroMagico,const bool enviarOrdenes,
                                     const color colorEntrada,const color colorStopLoss,
                                     const color colorTakeProfit)
   {
@@ -254,8 +258,18 @@ void CSetupAccel::ConfigurarEntrada(const double tamanoMinimoGap,const color col
    m_margenStopLoss       = MathMax(margenStopLoss,0.0);
    m_horasCaducidadOrden  = MathMax(horasCaducidadOrden,0.0);
    m_gap.Configurar(m_simbolo,m_estructura.Temporalidad(),tamanoMinimoGap,colorGap,m_colorCancelado);
-   m_orden.Configurar(m_simbolo,numeroMagico,loteFijo,ratioBeneficio,enviarOrdenes,
+   m_orden.Configurar(m_simbolo,numeroMagico,ratioBeneficio,enviarOrdenes,
                       colorEntrada,colorStopLoss,colorTakeProfit,m_colorCancelado);
+  }
+
+//+------------------------------------------------------------------+
+//| Reenvía la configuración de riesgo al gestor.                    |
+//+------------------------------------------------------------------+
+void CSetupAccel::ConfigurarRiesgo(const ENUM_MODO_RIESGO modo,const double loteFijo,
+                                   const double porcentajeRiesgo,const ENUM_BASE_RIESGO base,
+                                   const double loteMaximo)
+  {
+   m_gestorRiesgo.Configurar(m_simbolo,modo,loteFijo,porcentajeRiesgo,base,loteMaximo);
   }
 
 //====================================================================
@@ -789,7 +803,7 @@ bool CSetupAccel::ColocarOrden()
                                : m_gap.PrecioBordeOpuesto() - m_margenStopLoss;
 
    const string nombreBase = NombreObjeto("ORD" + IntegerToString(m_intentosRechazo));
-   if(!m_orden.Colocar(m_direccion,m_gap.PrecioBordeEntrada(),precioStopLoss,nombreBase))
+   if(!m_orden.Colocar(m_direccion,m_gap.PrecioBordeEntrada(),precioStopLoss,m_gestorRiesgo,nombreBase))
       return(false);
 
 //--- CAMBIO DE ESTADO: orden colocada

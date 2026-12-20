@@ -7,7 +7,7 @@
 //| Fase 3: rechazo en M5 (vela que vuelve por dentro de la línea).  |
 //| Fase 4: línea de estructura (tridente) en M1.                    |
 //| Fase 5: Gap en M1 y orden límite en su borde.                    |
-//| El lote es FIJO de forma provisional (falta la gestión de riesgo).|
+//| Fase 6: gestión de riesgo (lote fijo o % de la cuenta).          |
 //|                                                                  |
 //| CÓMO ESTÁ ORGANIZADO                                             |
 //|  Este archivo es el EA: define los parámetros y responde a los   |
@@ -16,6 +16,7 @@
 //|   - Include\Accel\EstructuraM1.mqh -> tridente en M1 (CEstructuraM1)|
 //|   - Include\Accel\Gap.mqh       -> Gap (FVG) en M1 (CGapM1)        |
 //|   - Include\Accel\Orden.mqh     -> orden pendiente (COrdenEntrada) |
+//|   - Include\Accel\Riesgo.mqh    -> cálculo del lote (CGestorRiesgo)|
 //|   - Include\Accel\Setup.mqh     -> máquina de estados (CSetupAccel)|
 //|   - Include\Accel\Tipos.mqh     -> enum y struct comunes          |
 //|                                                                  |
@@ -34,8 +35,8 @@
 // #property da información sobre el programa. Se ve en la ventana de
 // propiedades del EA en MetaTrader.
 #property copyright   "BotaTrades"
-#property version     "0.50"
-#property description "Estrategia Accel - Fase 5: niveles, ruptura, rechazo M5, estructura M1, Gap y entrada"
+#property version     "0.60"
+#property description "Estrategia Accel - Fase 6: estrategia completa con gestión de riesgo"
 
 //====================================================================
 // SECCIÓN 2: INCLUDES
@@ -87,9 +88,15 @@ input double              InpMargenStopLoss       = 0.0;                // Marge
 input double              InpRatioBeneficio       = 2.0;                // Take Profit = riesgo x ratio (2 = 1:2)
 input double              InpHorasCaducidadOrden  = 5.0;                // Horas para que caduque la orden (0 = nunca)
 
+input group "Gestión de riesgo"
+input ENUM_MODO_RIESGO    InpModoRiesgo           = RIESGO_PORCENTAJE;  // Modo de riesgo
+input double              InpPorcentajeRiesgo     = 1.0;                // Riesgo por operación (% de la cuenta)
+input ENUM_BASE_RIESGO    InpBaseRiesgo           = BASE_BALANCE;       // Base del porcentaje
+input double              InpLoteFijo             = 0.10;               // Lote fijo (modo lote fijo)
+input double              InpLoteMaximo           = 1.0;                // Tope de lote propio (0 = solo el del broker)
+
 input group "Ejecución"
 input bool                InpEnviarOrdenes        = true;               // Enviar órdenes al broker (false = simulado)
-input double              InpLoteFijo             = 0.10;               // Lote fijo (provisional, hasta la gestión de riesgo)
 input ulong               InpNumeroMagico         = 260001;             // Número mágico de las órdenes del EA
 
 input group "Dibujo"
@@ -206,9 +213,27 @@ int OnInit()
       return(INIT_PARAMETERS_INCORRECT);
      }
 
-   if(InpRatioBeneficio <= 0.0 || InpLoteFijo <= 0.0)
+   if(InpRatioBeneficio <= 0.0)
      {
-      Print("Accel: el ratio de beneficio y el lote deben ser mayores que 0");
+      Print("Accel: el ratio de beneficio debe ser mayor que 0");
+      return(INIT_PARAMETERS_INCORRECT);
+     }
+
+//--- Solo se valida el parámetro del modo elegido: así, en lote fijo, el
+//--- porcentaje puede quedar con cualquier valor sin bloquear el EA.
+   if(InpModoRiesgo == RIESGO_LOTE_FIJO && InpLoteFijo <= 0.0)
+     {
+      Print("Accel: el lote fijo debe ser mayor que 0");
+      return(INIT_PARAMETERS_INCORRECT);
+     }
+   if(InpModoRiesgo == RIESGO_PORCENTAJE && (InpPorcentajeRiesgo <= 0.0 || InpPorcentajeRiesgo > 100.0))
+     {
+      Print("Accel: el porcentaje de riesgo debe estar entre 0 y 100");
+      return(INIT_PARAMETERS_INCORRECT);
+     }
+   if(InpLoteMaximo < 0.0)
+     {
+      Print("Accel: el tope de lote no puede ser negativo");
       return(INIT_PARAMETERS_INCORRECT);
      }
 
@@ -226,8 +251,16 @@ int OnInit()
                                 InpVelasDerechaEstructura,InpVelasBusquedaEstructura,InpColorEstructura);
 //--- Y esta DESPUÉS de ConfigurarEstructura: el Gap usa su temporalidad (M1).
    g_setup.ConfigurarEntrada(InpTamanoMinimoGap,InpColorGap,InpModoStopLoss,InpMargenStopLoss,
-                             InpRatioBeneficio,InpHorasCaducidadOrden,InpLoteFijo,InpNumeroMagico,
+                             InpRatioBeneficio,InpHorasCaducidadOrden,InpNumeroMagico,
                              InpEnviarOrdenes,InpColorEntrada,InpColorStopLoss,InpColorTakeProfit);
+   g_setup.ConfigurarRiesgo(InpModoRiesgo,InpLoteFijo,InpPorcentajeRiesgo,InpBaseRiesgo,InpLoteMaximo);
+
+//--- Resumen del modo de riesgo en el terminal al arrancar
+   if(InpModoRiesgo == RIESGO_LOTE_FIJO)
+      PrintFormat("Accel: gestión de riesgo = lote fijo %.2f",InpLoteFijo);
+   else
+      PrintFormat("Accel: gestión de riesgo = %.2f %% del %s por operación (tope %.2f lotes)",
+                  InpPorcentajeRiesgo,InpBaseRiesgo == BASE_BALANCE ? "balance" : "equity",InpLoteMaximo);
 
 //--- TEMPORIZADOR ------------------------------------------------------
 //--- Con el mercado cerrado no llegan ticks y OnTick no se ejecuta.

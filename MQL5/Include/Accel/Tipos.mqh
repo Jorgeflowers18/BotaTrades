@@ -53,6 +53,20 @@ enum ENUM_MODO_STOP_LOSS
    SL_BORDE_GAP       = 1   // Borde opuesto del Gap (venta: superior)
   };
 
+//--- Cómo se calcula el tamaño de la posición
+enum ENUM_MODO_RIESGO
+  {
+   RIESGO_LOTE_FIJO   = 0,  // Lote fijo
+   RIESGO_PORCENTAJE  = 1   // Porcentaje de la cuenta
+  };
+
+//--- Sobre qué cantidad se calcula el porcentaje
+enum ENUM_BASE_RIESGO
+  {
+   BASE_BALANCE = 0,        // Balance (sin contar operaciones abiertas)
+   BASE_EQUITY  = 1         // Equity (balance + flotante)
+  };
+
 //====================================================================
 // SECCIÓN 3: ESTRUCTURAS
 //====================================================================
